@@ -319,3 +319,138 @@ def test_organization_resolver_fails_on_corrupt_file(tmp_path: Path):
 
 
 
+
+
+# --------------------------------------------------------------------------- feedback status refresh
+def _fb_row(sid: str, session: str, status: str, seq: int = 1) -> dict:
+    return {
+        "bot_id": 7, "bot_name": "Parent bot", "session_type": "Parent_Voice", "session_status": status,
+        "session": session, "submission_id": sid, "language": "hi", "sequence": seq, "message": "hello",
+    }
+
+
+def test_select_completed_refreshes_matches_on_id_and_session():
+    """Only IN_PROGRESS sessions that prod reports COMPLETED with the same session token are refreshed; ids match
+    whether or not they carry thousands separators."""
+    from migrate import select_completed_refreshes
+    in_progress = {
+        "26594": {"submission_id": "26,594", "session_id": "tokA"},  # completed in prod -> refresh
+        "26595": {"submission_id": "26,595", "session_id": "tokB"},  # still in progress
+        "26596": {"submission_id": "26,596", "session_id": "tokC"},  # other session token in prod
+        "26597": {"submission_id": "26,597", "session_id": "tokD"},  # gone from prod
+        "26598": {"submission_id": "26,598", "session_id": "tokE"},  # lower-case status
+    }
+    prod = [
+        {"submission_id": "26594", "session": "tokA", "session_status": "COMPLETED"},
+        {"submission_id": "26595", "session": "tokB", "session_status": "IN_PROGRESS"},
+        {"submission_id": "26596", "session": "other", "session_status": "COMPLETED"},
+        {"submission_id": "26598", "session": "tokE", "session_status": " completed "},
+        {"submission_id": "99999", "session": "new", "session_status": "COMPLETED"},
+    ]
+    refresh, counts = select_completed_refreshes(in_progress, prod)
+    assert set(refresh) == {"26594", "26598"}
+    assert refresh["26594"] == {"submission_id": "26,594", "session_id": "tokA"}
+    assert counts["completed_in_prod"] == 2
+    assert counts["still_in_progress"] == 1
+    assert counts["session_mismatch"] == 1
+    assert counts["missing_in_prod"] == 1
+
+
+def _refresh_pipeline_cfg(tmp_path: Path):
+    from migrate import Config
+    cfg = MagicMock(spec=Config)
+    cfg.feedback_session_types = ["Parent_Voice"]
+    cfg.feedback_batch_size = 50
+    cfg.batch_size = 200
+    cfg.target_tenant_code = "mitra"
+    cfg.sent_cache_file = tmp_path / "sent.json"
+    return cfg
+
+
+def _run_refresh_pipeline(tmp_path: Path, dry_run: bool, deleted: set):
+    """run_pipeline with one new session (30000) and two stale IN_PROGRESS sessions that prod now has COMPLETED
+    (26594, 26595). Returns (result, delete mock, posted CSV texts)."""
+    import migrate
+    cfg = _refresh_pipeline_cfg(tmp_path)
+    source = MagicMock(spec=migrate.MetabaseClient)
+    source.execute_query.return_value = [
+        _fb_row("26594", "tokA", "COMPLETED"),
+        _fb_row("26595", "tokB", "COMPLETED"),
+        _fb_row("30000", "tokNew", "COMPLETED"),
+    ]
+    candidates = [
+        {"submission_id": "26594", "session": "tokA", "session_status": "COMPLETED"},
+        {"submission_id": "26595", "session": "tokB", "session_status": "COMPLETED"},
+        {"submission_id": "30000", "session": "tokNew", "session_status": "COMPLETED"},
+    ]
+    in_progress = {
+        "26594": {"submission_id": "26,594", "session_id": "tokA"},
+        "26595": {"submission_id": "26,595", "session_id": "tokB"},
+    }
+    posted = []
+
+    def fake_post(cfg_, r_type, prog, ldr, csv_text, fn, tenant, log, source=None):
+        posted.append(csv_text)
+        return True
+
+    with patch.object(migrate, "check_pending_migration_uploads", return_value=[]), \
+         patch.object(migrate, "fetch_existing_analytics_data", return_value=({"26,594", "26,595", "26594", "26595"}, None)), \
+         patch.object(migrate, "fetch_candidate_ids", return_value=[]), \
+         patch.object(migrate, "fetch_candidate_feedback_ids", return_value=candidates), \
+         patch.object(migrate, "fetch_in_progress_feedback_sessions", return_value=in_progress), \
+         patch.object(migrate, "classify_by_config", return_value=("feedback", "Prog", "Parent", "mitra")), \
+         patch.object(migrate, "delete_stale_feedback_submissions", return_value=deleted) as delete_mock, \
+         patch.object(migrate, "post_csv_to_upload_api", side_effect=fake_post):
+        result = migrate.run_pipeline(cfg, source, MagicMock(), MagicMock(), logging.getLogger("test"), "run1", dry_run)
+    return result, delete_mock, posted
+
+
+def test_refresh_dry_run_logs_and_deletes_nothing(tmp_path: Path, caplog):
+    caplog.set_level(logging.INFO)
+    result, delete_mock, posted = _run_refresh_pipeline(tmp_path, dry_run=True, deleted=set())
+    assert result == "success"
+    delete_mock.assert_not_called()
+    assert posted == []
+    assert "[DRY-RUN] would refresh 2 sessions (IN_PROGRESS → COMPLETED)" in caplog.text
+
+
+def test_refresh_deletes_then_repushes_only_deleted_sessions(tmp_path: Path):
+    # 26595 was not deleted (e.g. being processed): it must not be re-pushed in this run
+    result, delete_mock, posted = _run_refresh_pipeline(tmp_path, dry_run=False, deleted={"26594"})
+    assert result == "success"
+    targets = delete_mock.call_args.args[2]
+    assert sorted(t["submission_id"] for t in targets) == ["26,594", "26,595"]
+    body = "".join(posted)
+    assert "tokA" in body and "tokNew" in body
+    assert "tokB" not in body
+
+
+def test_only_ids_limits_the_run_to_requested_submission(tmp_path: Path):
+    """--submission-id: only the requested session is deleted and re-pushed; the new session 30000 is ignored."""
+    import migrate
+    cfg = _refresh_pipeline_cfg(tmp_path)
+    source = MagicMock(spec=migrate.MetabaseClient)
+    source.execute_query.return_value = [_fb_row("26594", "tokA", "COMPLETED")]
+    candidates = [
+        {"submission_id": "26594", "session": "tokA", "session_status": "COMPLETED"},
+        {"submission_id": "26595", "session": "tokB", "session_status": "COMPLETED"},
+        {"submission_id": "30000", "session": "tokNew", "session_status": "COMPLETED"},
+    ]
+    in_progress = {
+        "26594": {"submission_id": "26,594", "session_id": "tokA"},
+        "26595": {"submission_id": "26,595", "session_id": "tokB"},
+    }
+    with patch.object(migrate, "check_pending_migration_uploads", return_value=[]), \
+         patch.object(migrate, "fetch_existing_analytics_data", return_value=({"26,594", "26,595"}, None)), \
+         patch.object(migrate, "fetch_candidate_ids", return_value=[]), \
+         patch.object(migrate, "fetch_candidate_feedback_ids", return_value=candidates), \
+         patch.object(migrate, "fetch_in_progress_feedback_sessions", return_value=in_progress), \
+         patch.object(migrate, "classify_by_config", return_value=("feedback", "Prog", "Parent", "mitra")), \
+         patch.object(migrate, "delete_stale_feedback_submissions", return_value={"26594"}) as delete_mock, \
+         patch.object(migrate, "post_csv_to_upload_api", return_value=True):
+        result = migrate.run_pipeline(cfg, source, MagicMock(), MagicMock(), logging.getLogger("test"), "run1",
+                                      False, only_ids={"26,594"})
+    assert result == "success"
+    assert [t["submission_id"] for t in delete_mock.call_args.args[2]] == ["26,594"]
+    fetched_sql = source.execute_query.call_args.args[0]
+    assert "26594" in fetched_sql and "30000" not in fetched_sql and "26595" not in fetched_sql
