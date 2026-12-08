@@ -331,16 +331,17 @@ def _fb_row(sid: str, session: str, status: str, seq: int = 1) -> dict:
 
 def test_select_completed_refreshes_matches_on_id_and_session():
     """Only IN_PROGRESS sessions that prod reports COMPLETED with the same session token are refreshed; ids match
-    whether or not they carry thousands separators; a session being processed in analytics is skipped."""
+    whether or not they carry thousands separators; a session pending or processing in analytics is skipped."""
     from migrate import select_completed_refreshes
     in_progress = {
         "26594": {"submission_id": "26,594", "session_id": "tokA", "status": "success"},     # refresh
         "26595": {"submission_id": "26,595", "session_id": "tokB", "status": "success"},     # still in progress
         "26596": {"submission_id": "26,596", "session_id": "tokC", "status": "success"},     # other session token
         "26597": {"submission_id": "26,597", "session_id": "tokD", "status": "success"},     # gone from prod
-        "26598": {"submission_id": "26,598", "session_id": "tokE", "status": "pending"},     # lower-case status
+        "26598": {"submission_id": "26,598", "session_id": "tokE", "status": "success"},     # lower-case status
         "26599": {"submission_id": "26,599", "session_id": "tokF", "status": " Processing "},  # workflow running
         "26600": {"submission_id": "26,600", "session_id": "tokG", "status": "failed"},      # refresh
+        "26601": {"submission_id": "26,601", "session_id": "tokH", "status": "Pending"},     # waiting for a run
     }
     prod = [
         {"submission_id": "26594", "session": "tokA", "session_status": "COMPLETED"},
@@ -349,13 +350,14 @@ def test_select_completed_refreshes_matches_on_id_and_session():
         {"submission_id": "26598", "session": "tokE", "session_status": " completed "},
         {"submission_id": "26599", "session": "tokF", "session_status": "COMPLETED"},
         {"submission_id": "26600", "session": "tokG", "session_status": "COMPLETED"},
+        {"submission_id": "26601", "session": "tokH", "session_status": "COMPLETED"},
         {"submission_id": "99999", "session": "new", "session_status": "COMPLETED"},
     ]
     refresh, counts = select_completed_refreshes(in_progress, prod)
     assert set(refresh) == {"26594", "26598", "26600"}
     assert refresh["26594"]["submission_id"] == "26,594"
     assert counts["completed_in_prod"] == 3
-    assert counts["being_processed"] == 1
+    assert counts["being_processed"] == 2
     assert counts["still_in_progress"] == 1
     assert counts["session_mismatch"] == 1
     assert counts["missing_in_prod"] == 1
@@ -423,7 +425,7 @@ def test_refresh_dry_run_logs_and_posts_nothing(tmp_path: Path, caplog):
     assert result == "success"
     assert posted == []
     assert "[DRY-RUN] would refresh 2 sessions (IN_PROGRESS → COMPLETED): re-sent as in-place updates" in caplog.text
-    assert "1 being processed in analytics" in caplog.text
+    assert "1 pending or processing in analytics" in caplog.text
 
 
 def test_refresh_resends_completed_sessions_in_place(tmp_path: Path, caplog):

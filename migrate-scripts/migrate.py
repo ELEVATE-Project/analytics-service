@@ -660,11 +660,12 @@ def fetch_existing_analytics_data(cfg: Config, log: logging.Logger) -> Tuple[Set
 # compares the session with the stored one (_classify_mitra_events) and publishes it as an update when it is now
 # COMPLETED or has more messages; ingestion upserts the rows in place, resets the PII flags of changed messages and
 # sends the submission back through processing (extraction is redone, llm_logs are kept).
-# A session whose analytics status is 'processing' is skipped: an update that lands while its workflow runs would be
-# overwritten by the workflow's final status write. It is still IN_PROGRESS, so a later run picks it up.
+# A session whose analytics status is 'processing' or 'pending' is skipped: its workflow is running, or a batch run may
+# start it before the re-sent session is ingested, and the workflow's final status write would then overwrite the
+# 'pending' the update sets, leaving the new content unprocessed. It is still IN_PROGRESS, so a later run picks it up.
 COMPLETION_IN_PROGRESS = "IN_PROGRESS"
 COMPLETION_COMPLETED = "COMPLETED"
-SUBMISSION_STATUS_PROCESSING = "processing"
+SUBMISSION_STATUSES_IN_HANDS = ("processing", "pending")
 
 
 def _plain_id(val: Any) -> str:
@@ -710,8 +711,8 @@ def fetch_in_progress_feedback_sessions(cfg: Config, log: logging.Logger) -> dic
 def select_completed_refreshes(in_progress: dict[str, dict], prod_candidates: list[dict]) -> tuple[dict[str, dict], Counter]:
     """
     The IN_PROGRESS analytics sessions that prod now reports COMPLETED, matched on submission_id AND session token.
-    A session whose analytics status is 'processing' is not refreshed (counted as being_processed; see the comment
-    above COMPLETION_IN_PROGRESS). Submission ids are always posted comma-formatted ('26,594'); a session stored in
+    A session whose analytics status is 'processing' or 'pending' is not refreshed (counted as being_processed; see
+    the comment above COMPLETION_IN_PROGRESS). Submission ids are always posted comma-formatted ('26,594'); a session stored in
     another form (a legacy '26594') is not refreshed either (counted as id_not_comma_formatted): the Upload API matches
     the stored row by exact id, so the re-sent session would be taken for a new one and rejected by the consumer.
     Convert such rows with tools/format_comma_submission_ids.py. Returns ({plain submission_id: analytics entry}, counts of every outcome for the log).
@@ -729,7 +730,7 @@ def select_completed_refreshes(in_progress: dict[str, dict], prod_candidates: li
             continue
         status = str(row.get("session_status") or "").strip().upper()
         if status == COMPLETION_COMPLETED:
-            if str(stored.get("status") or "").strip().lower() == SUBMISSION_STATUS_PROCESSING:
+            if str(stored.get("status") or "").strip().lower() in SUBMISSION_STATUSES_IN_HANDS:
                 counts["being_processed"] += 1
                 continue
             if str(stored["submission_id"]).strip() != _format_comma_id(sid):
@@ -1154,7 +1155,7 @@ def run_pipeline(cfg: Config, source: Any, geo: GeoMapping, org_resolver: Organi
         log.info(
             "Feedback status refresh: %d COMPLETED in prod (to refresh), %d still IN_PROGRESS, "
             "%d missing in prod, %d with a different session token (skipped), "
-            "%d being processed in analytics (skipped, next run), "
+            "%d pending or processing in analytics (skipped, next run), "
             "%d stored without comma format (skipped; run tools/format_comma_submission_ids.py).",
             refresh_counts["completed_in_prod"], refresh_counts["still_in_progress"],
             refresh_counts["missing_in_prod"], refresh_counts["session_mismatch"],
