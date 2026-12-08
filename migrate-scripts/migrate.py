@@ -7,6 +7,8 @@ Pipeline Flow:
 2. Query Analytics DB (via local PostgreSQL / asyncpg) to fetch existing (submission_id, session_id).
 3. Query SL Prod DB (via Metabase API token/session) to fetch candidate (submission_id, session_id).
 4. Delta Set = Candidate IDs - Existing IDs (Strictly fetch only new/missing IDs).
+   Feedback sessions stored IN_PROGRESS in analytics that prod now reports COMPLETED (same submission_id and
+   session) are added to the delta and re-sent; the Upload API updates them in place (nothing is deleted).
 5. For Delta IDs, fetch full submission records from SL Prod DB.
 6. Enrich, apply geo-aliasing (mapping.json), clean media URLs, and map tenant to 'mitra'.
 7. Package into CSV format expected by Analytics Upload API and POST to /v1/upload/.
@@ -651,6 +653,96 @@ def fetch_existing_analytics_data(cfg: Config, log: logging.Logger) -> Tuple[Set
     return existing_ids, latest_ts
 
 
+# --------------------------------------------------------------------------- feedback status refresh
+# A feedback session pulled while the respondent was still answering is stored IN_PROGRESS. The delta above never
+# fetches it again (its submission_id already exists), so when it is COMPLETED in prod the analytics row stays stale.
+# Such sessions are fetched again and re-sent through /v1/upload/ like new ones. Nothing is deleted: the Upload API
+# compares the session with the stored one (_classify_mitra_events) and publishes it as an update when it is now
+# COMPLETED or has more messages; ingestion upserts the rows in place, resets the PII flags of changed messages and
+# sends the submission back through processing (extraction is redone, llm_logs are kept).
+# A session whose analytics status is 'processing' or 'pending' is skipped: its workflow is running, or a batch run may
+# start it before the re-sent session is ingested, and the workflow's final status write would then overwrite the
+# 'pending' the update sets, leaving the new content unprocessed. It is still IN_PROGRESS, so a later run picks it up.
+COMPLETION_IN_PROGRESS = "IN_PROGRESS"
+COMPLETION_COMPLETED = "COMPLETED"
+SUBMISSION_STATUSES_IN_HANDS = ("processing", "pending")
+
+
+def _plain_id(val: Any) -> str:
+    """A submission id without thousands separators: analytics stores '26,594', prod returns 26594."""
+    return str(val).strip().replace(",", "") if val is not None else ""
+
+
+def fetch_in_progress_feedback_sessions(cfg: Config, log: logging.Logger) -> dict[str, dict]:
+    """
+    Feedback sessions stored IN_PROGRESS in the Analytics DB for the target tenant:
+    {plain submission_id: {"submission_id": <id as stored>, "session_id": <session token>,
+                           "status": <submissions.status>}}.
+    """
+    if not asyncpg:
+        raise RuntimeError("asyncpg is required to connect to Analytics PostgreSQL DB, but it is not installed.")
+
+    async def _fetch():
+        conn = await asyncpg.connect(cfg.analytics_db_url, timeout=10)
+        try:
+            return await conn.fetch(
+                """
+                SELECT s.submission_id, s.session_id, s.status
+                FROM feedback_submissions fs
+                JOIN submissions s ON s.submission_id = fs.submission_id AND s.tenant_code = fs.tenant_code
+                WHERE fs.tenant_code = $1 AND fs.completion_status = $2
+                """,
+                cfg.target_tenant_code, COMPLETION_IN_PROGRESS,
+            )
+        finally:
+            await conn.close()
+
+    rows = asyncio.run(_fetch())
+    sessions = {
+        _plain_id(r["submission_id"]): {
+            "submission_id": r["submission_id"], "session_id": r["session_id"], "status": r["status"],
+        }
+        for r in rows if r["submission_id"]
+    }
+    log.info("Found %d feedback session(s) stored IN_PROGRESS in Analytics DB.", len(sessions))
+    return sessions
+
+
+def select_completed_refreshes(in_progress: dict[str, dict], prod_candidates: list[dict]) -> tuple[dict[str, dict], Counter]:
+    """
+    The IN_PROGRESS analytics sessions that prod now reports COMPLETED, matched on submission_id AND session token.
+    A session whose analytics status is 'processing' or 'pending' is not refreshed (counted as being_processed; see
+    the comment above COMPLETION_IN_PROGRESS). Submission ids are always posted comma-formatted ('26,594'); a session stored in
+    another form (a legacy '26594') is not refreshed either (counted as id_not_comma_formatted): the Upload API matches
+    the stored row by exact id, so the re-sent session would be taken for a new one and rejected by the consumer.
+    Convert such rows with tools/format_comma_submission_ids.py. Returns ({plain submission_id: analytics entry}, counts of every outcome for the log).
+    """
+    prod = {_plain_id(r.get("submission_id")): r for r in prod_candidates if r.get("submission_id")}
+    refresh: dict[str, dict] = {}
+    counts: Counter = Counter()
+    for sid, stored in in_progress.items():
+        row = prod.get(sid)
+        if row is None:
+            counts["missing_in_prod"] += 1
+            continue
+        if str(row.get("session") or "").strip() != str(stored["session_id"] or "").strip():
+            counts["session_mismatch"] += 1
+            continue
+        status = str(row.get("session_status") or "").strip().upper()
+        if status == COMPLETION_COMPLETED:
+            if str(stored.get("status") or "").strip().lower() in SUBMISSION_STATUSES_IN_HANDS:
+                counts["being_processed"] += 1
+                continue
+            if str(stored["submission_id"]).strip() != _format_comma_id(sid):
+                counts["id_not_comma_formatted"] += 1
+                continue
+            refresh[sid] = stored
+            counts["completed_in_prod"] += 1
+        else:
+            counts["still_in_progress"] += 1
+    return refresh, counts
+
+
 # --------------------------------------------------------------------------- SQL formatting
 def format_sql(raw_sql: str, params: dict) -> str:
     sql = raw_sql
@@ -1001,7 +1093,11 @@ def format_feedback_csv_row(row: dict) -> dict:
 
 # --------------------------------------------------------------------------- pipeline orchestrator
 def run_pipeline(cfg: Config, source: Any, geo: GeoMapping, org_resolver: OrganizationResolver,
-                 log: logging.Logger, run_id: str, dry_run: bool) -> str:
+                 log: logging.Logger, run_id: str, dry_run: bool,
+                 only_ids: Optional[Set[str]] = None) -> str:
+    """only_ids: when given, the run is limited to these submission ids (with or without commas): new ones are
+    ingested and stale IN_PROGRESS ones refreshed; every other candidate is ignored."""
+    only_plain = {_plain_id(x) for x in only_ids} if only_ids else None
     # Check for in-flight migration uploads to avoid racing async ingestion
     pending_uploads = check_pending_migration_uploads(cfg, log)
     if pending_uploads:
@@ -1021,24 +1117,52 @@ def run_pipeline(cfg: Config, source: Any, geo: GeoMapping, org_resolver: Organi
 
     log.info("Step 2: Fetching candidate IDs from SL [MItra] DB...")
     candidates = fetch_candidate_ids(source, cfg)
+    if only_plain is not None:
+        candidates = [r for r in candidates if _plain_id(r.get("submission_id")) in only_plain]
     candidate_id_set = {str(r["submission_id"]) for r in candidates if r.get("submission_id")}
     log.info("Found %d candidate story/discussion submission IDs in SL Prod DB.", len(candidate_id_set))
 
     feedback_candidates = fetch_candidate_feedback_ids(source, cfg)
+    if only_plain is not None:
+        feedback_candidates = [r for r in feedback_candidates if _plain_id(r.get("submission_id")) in only_plain]
+        found = {_plain_id(r.get("submission_id")) for r in candidates + feedback_candidates}
+        log.info("Limited to %d requested submission id(s); %d found among prod candidates%s.", len(only_plain),
+                 len(found), (" (not found: " + ", ".join(sorted(only_plain - found)) + ")") if only_plain - found else "")
     candidate_fb_id_set = {str(r["submission_id"]) for r in feedback_candidates if r.get("submission_id")}
     if candidate_fb_id_set:
         log.info("Found %d candidate feedback session IDs in SL Prod DB.", len(candidate_fb_id_set))
 
     # Delta:
     # Strictly new submissions: ID not present in Analytics DB
-    new_ids = candidate_id_set - existing_ids
+    # Analytics stores numeric ids with thousands separators ('26,594'), prod returns 26594: compare without commas.
+    existing_plain = {_plain_id(x) for x in existing_ids}
+    new_ids = {x for x in candidate_id_set if _plain_id(x) not in existing_plain}
     delta_ids = sorted(list(new_ids), key=lambda x: int(x) if x.isdigit() else x)
     log.info("Step 3: Computed Delta: %d new story/discussion submission(s) to fetch and ingest.", len(delta_ids))
 
-    new_fb_ids = candidate_fb_id_set - existing_ids
-    delta_fb_ids = sorted(list(new_fb_ids), key=lambda x: int(x) if x.isdigit() else x)
+    new_fb_ids = {x for x in candidate_fb_id_set if _plain_id(x) not in existing_plain}
     if candidate_fb_id_set:
-        log.info("Computed Feedback Delta: %d new feedback session(s) to fetch and ingest.", len(delta_fb_ids))
+        log.info("Computed Feedback Delta: %d new feedback session(s) to fetch and ingest.", len(new_fb_ids))
+
+    # Feedback sessions stored IN_PROGRESS that prod now reports COMPLETED: fetched with the new ones and re-sent below;
+    # the Upload API updates them in place.
+    refresh_fb: dict[str, dict] = {}
+    if feedback_candidates:
+        in_progress = fetch_in_progress_feedback_sessions(cfg, log)
+        if only_plain is not None:
+            in_progress = {sid: v for sid, v in in_progress.items() if sid in only_plain}
+        refresh_fb, refresh_counts = select_completed_refreshes(in_progress, feedback_candidates)
+        log.info(
+            "Feedback status refresh: %d COMPLETED in prod (to refresh), %d still IN_PROGRESS, "
+            "%d missing in prod, %d with a different session token (skipped), "
+            "%d pending or processing in analytics (skipped, next run), "
+            "%d stored without comma format (skipped; run tools/format_comma_submission_ids.py).",
+            refresh_counts["completed_in_prod"], refresh_counts["still_in_progress"],
+            refresh_counts["missing_in_prod"], refresh_counts["session_mismatch"],
+            refresh_counts["being_processed"], refresh_counts["id_not_comma_formatted"],
+        )
+    new_fb_ids = new_fb_ids | set(refresh_fb)
+    delta_fb_ids = sorted(list(new_fb_ids), key=lambda x: int(x) if x.isdigit() else x)
 
     if not delta_ids and not delta_fb_ids:
         log.info("No delta to process. Analytics DB is already fully synchronized!")
@@ -1102,6 +1226,8 @@ def run_pipeline(cfg: Config, source: Any, geo: GeoMapping, org_resolver: Organi
 
     # Fetch full data for delta_fb_ids in batches
     feedback_sessions_map: dict[tuple[str, str, str], dict[str, list[dict]]] = {}
+    # plain submission ids of the refreshed sessions prod returned rows for (logging only)
+    refresh_fetched: set[str] = set()
     total_feedback_rows = 0
     if delta_fb_ids:
         fb_sql_path = BASE_DIR / "feedback.sql"
@@ -1132,12 +1258,19 @@ def run_pipeline(cfg: Config, source: Any, geo: GeoMapping, org_resolver: Organi
                 sess_id = str(row.get("session") or row.get("submission_id"))
                 formatted_fb_row = format_feedback_csv_row(row)
                 feedback_sessions_map.setdefault(grp_key, {}).setdefault(sess_id, []).append(formatted_fb_row)
+                plain_sid = _plain_id(row.get("submission_id"))
+                if plain_sid in refresh_fb:
+                    refresh_fetched.add(plain_sid)
 
         total_sessions_prepared = sum(len(s_map) for s_map in feedback_sessions_map.values())
         log.info("Query returned %d feedback row(s) representing %d session(s) across all personas.",
                  total_feedback_rows, total_sessions_prepared)
 
     if dry_run:
+        if feedback_candidates:
+            log.info("[DRY-RUN] would refresh %d sessions (IN_PROGRESS → COMPLETED): re-sent as in-place updates "
+                     "(%d of them returned no rows from prod and would be left as they are).",
+                     len(refresh_fetched), len(refresh_fb) - len(refresh_fetched))
         log.info("[DRY-RUN] Sample Story row: %s", story_rows[0][2] if story_rows else "None")
         log.info("[DRY-RUN] Sample Discussion row: %s", discussion_rows[0][2] if discussion_rows else "None")
         if feedback_sessions_map:
@@ -1146,8 +1279,12 @@ def run_pipeline(cfg: Config, source: Any, geo: GeoMapping, org_resolver: Organi
             log.info("[DRY-RUN] Sample Feedback session (%d rows): %s", len(first_sess_rows), first_sess_rows[0] if first_sess_rows else "None")
         return "success"
 
-    # Post batches to Upload API
     success = True
+    if refresh_fetched:
+        log.info("Re-sending %d refreshed feedback session(s) (IN_PROGRESS → COMPLETED) as in-place updates.",
+                 len(refresh_fetched))
+
+    # Post batches to Upload API
     ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
 
     # Helper to post rows of a specific report_type
@@ -1230,6 +1367,8 @@ def run_pipeline(cfg: Config, source: Any, geo: GeoMapping, org_resolver: Organi
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true", help="dry-run only; do not post to Upload API")
+    ap.add_argument("--submission-id", action="append", default=None, metavar="ID",
+                    help="limit the run to this submission id (repeatable; '26594' or '26,594')")
     args = ap.parse_args()
 
     cfg = Config()
@@ -1264,7 +1403,8 @@ def main() -> int:
             log.error("METABASE_API_KEY (with METABASE_URL) not configured.")
             return 1
 
-        result = run_pipeline(cfg, source, geo, org_resolver, log, RunIdFilter.run_id, args.dry_run)
+        result = run_pipeline(cfg, source, geo, org_resolver, log, RunIdFilter.run_id, args.dry_run,
+                              only_ids=set(args.submission_id) if args.submission_id else None)
     except Exception:
         log.exception("Pipeline run crashed")
         return 1
