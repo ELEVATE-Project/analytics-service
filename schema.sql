@@ -87,7 +87,7 @@ CREATE TABLE submissions (
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     program_id      UUID REFERENCES programs(id) ON DELETE SET NULL,
     leader_id       UUID REFERENCES leader_category(id) ON DELETE SET NULL,
-    session_type    TEXT, -- feedback: a COPY of feedback_submissions.session_type so a dashboard can filter state / district by persona without a join; story / discussion: chatbot_chatsession.session_type (migrate-scripts/backfill_session_fields.py). Written in the same transaction as the original (app/database/operations.py); `python tools/migrate_submissions_geography.py` fills it for older rows
+    session_type    TEXT, -- persona / session type, used by dashboards to filter without a join (feedback and story / discussion)
     
     CONSTRAINT unique_submission_tenant UNIQUE (submission_id, tenant_code)
 );
