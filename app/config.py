@@ -31,6 +31,20 @@ class Settings(BaseSettings):
     # keeps memory and concurrent child-workflow count bounded regardless of queue size.
     BATCH_SIZE: int = Field(default=100, gt=0)
 
+    # Step-level retry cron configuration
+    ENABLE_RETRY_CRON: bool = Field(default=False)
+    RETRY_CRON_SCHEDULE: str = Field(default="0 2 * * *")  # 2:00 AM daily
+    STUCK_PROCESSING_MIN_AGE_MINUTES: int = Field(
+        default=15,
+        gt=0,
+        description="Minimum minutes a submission must be in 'processing' before it can be retried by bulk sweep."
+    )
+
+    # ShikshaLokam -> Analytics Migration cron configuration
+    ENABLE_MIGRATION_CRON: bool = Field(default=False)
+    MIGRATION_CRON_SCHEDULE: str = Field(default="0 */2 * * *")  # Every 2 hours
+
+
     # Deployment environment — defaults to the safe option ('production') so a
     # missing/unset value never accidentally allows destructive operations like
     # RESET_DB. Must be explicitly set to 'development' to opt into those.
@@ -78,6 +92,8 @@ class Settings(BaseSettings):
     AUTH_TOKEN: str = Field(description="Bearer token for API authentication. Must be set via environment variable.")
 
     # CSV Upload / Processing Configuration
+    # story / discussion only. The feedback cap lives in the persona's upload config (config key
+    # max_csv_upload_bytes), not here.
     MAX_CSV_UPLOAD_BYTES: int = Field(default=10485760)  # 10MB
     CSV_BLOB_UPLOADS: str = Field(default="mitra_dashboard_api_output")
     # Expected CSV column headers per report type (JSON arrays of column names,
@@ -101,6 +117,9 @@ class Settings(BaseSettings):
     LLM_TEMPERATURE: float = Field(default=0.0)
     LLM_MAX_TOKENS: int = Field(default=2048)
     LLM_TIMEOUT_SECONDS: int = Field(default=60)
+    # Opt-in debugging only: write the full prompt (DEBUG) and the provider's error body (ERROR) to the logs. The
+    # prompt can hold respondents' words and the provider's error body can echo it, so this stays False in production.
+    LLM_LOG_PAYLOADS: bool = Field(default=False)
 
     # SetFit Statement Categorization
     SETFIT_MODEL_ID: str = Field(default="")
@@ -135,6 +154,7 @@ class Settings(BaseSettings):
     PROCESS_CONFIG_DISCUSSION: str = Field(
         default='[{"name": "pii_and_abusive_language_detection", "columns": ["challenges"]}, {"name": "thematic_classification", "columns": ["challenges"]}]'
     )
+    # Feedback process steps live in the persona's upload config (config key process_steps), not here.
 
     # Kafka ingestion-time field validation schema (JSON strings loaded from env).
     # One entry per (create/update/delete) event type: "required" is a list of
@@ -147,6 +167,8 @@ class Settings(BaseSettings):
     DISCUSSION_KAFKA_SCHEMA: str = Field(
         default='{"create": {"required": ["submissionId", "submissionType", "sessionId", "tenantCode", "eventType", "eventPublishedAt", "tags.state", "tags.district", "tags.organization", "tags.programId", "tags.programName", "tags.leaderCategoryId", "tags.leaderCategoryName", "data.title", "data.designation", "data.submissionDate", "data.discussionDate", "data.pdfUrls.original", "data.pdfUrls.masked", "data.transcriptLink", "data.challenges", "data.solutions", "data.participantsData", "data.pri_member_information", "data.school_representative_information"], "optional": ["data.author", "data.language", "data.imageUrls"]}, "update": {"required": ["submissionId", "submissionType", "sessionId", "tenantCode", "eventType", "eventPublishedAt"], "newValuesNoEmpty": true}, "delete": {"required": ["submissionId", "submissionType", "sessionId", "tenantCode", "eventType", "eventPublishedAt"]}}'
     )
+
+    # Feedback's ingestion schema lives in the persona's upload config (config key ingestion_schema), not here.
 
     # Thematic Classification Configuration
     MINIMUM_THEME_WORD_COUNT: int = Field(default=5)
@@ -454,13 +476,20 @@ class Settings(BaseSettings):
     def get_process_config(self, submission_type: str) -> List[Dict[str, Any]]:
         """
         Dynamically returns the process list configuration based on submission type.
-        Raises ValueError if JSON parsing fails or if config is not a list.
+        Raises ValueError if JSON parsing fails or if config is not a list, and for a feedback type: feedback
+        process steps live in the persona's upload config (use feedback_operations.get_feedback_process_steps).
         """
         normalized_type = submission_type.lower().strip()
         if "story" in normalized_type:
             raw_config = self.PROCESS_CONFIG_STORY
         elif "discussion" in normalized_type:
             raw_config = self.PROCESS_CONFIG_DISCUSSION
+        elif "feedback" in normalized_type:
+            raise ValueError(
+                f"Process steps for submission type {submission_type!r} are not in settings: feedback settings "
+                "live in the config tables (config_version.config.process_steps of the persona's feedback_upload "
+                "config); use app.database.feedback_operations.get_feedback_process_steps"
+            )
         else:
             # Fallback/Default config for unknown submission type
             return []
@@ -481,13 +510,21 @@ class Settings(BaseSettings):
         """
         Dynamically returns the ingestion-time required-fields schema for the given
         submission type. Raises ValueError if JSON parsing fails, if the config is
-        not a dict, or if the submission type doesn't match 'story' or 'discussion'.
+        not a dict, or if the submission type doesn't match 'story' or 'discussion'. A feedback type also raises:
+        feedback's schema lives in the persona's upload config (config key ingestion_schema) and is passed to
+        validate_ingestion_schema by the caller.
         """
         normalized_type = submission_type.lower().strip() if isinstance(submission_type, str) else ""
         if "story" in normalized_type:
             raw_schema = self.STORY_KAFKA_SCHEMA
         elif "discussion" in normalized_type:
             raw_schema = self.DISCUSSION_KAFKA_SCHEMA
+        elif "feedback" in normalized_type:
+            raise ValueError(
+                f"Kafka ingestion schema for submission type {submission_type!r} is not in settings: feedback "
+                "settings live in the config tables (config_version.config.ingestion_schema of the persona's "
+                "feedback_upload config)"
+            )
         else:
             raise ValueError(f"No Kafka ingestion schema defined for submission type {submission_type!r}")
 

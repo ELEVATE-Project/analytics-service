@@ -87,6 +87,7 @@ CREATE TABLE submissions (
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     program_id      UUID REFERENCES programs(id) ON DELETE SET NULL,
     leader_id       UUID REFERENCES leader_category(id) ON DELETE SET NULL,
+    session_type    TEXT, -- feedback sessions only (NULL for story / discussion): a COPY of feedback_submissions.session_type so a dashboard can filter state / district by persona without a join. Written in the same transaction as the original (app/database/operations.py); `python tools/migrate_submissions_geography.py` fills it for older rows
     
     CONSTRAINT unique_submission_tenant UNIQUE (submission_id, tenant_code)
 );
@@ -449,6 +450,11 @@ CREATE INDEX idx_llm_logs_analysis_type ON llm_logs (analysis_type);
 -- Dynamic metric filtering
 CREATE INDEX idx_submission_metrics_code ON submission_metrics (metric_code);
 
+-- Keyset pagination index for bulk retry sweep: efficiently fetches failed and stale processing submissions
+-- ordered by (updated_at, submission_id) without a sequential scan.
+DROP INDEX IF EXISTS idx_submissions_failed;
+CREATE INDEX IF NOT EXISTS idx_submissions_retryable ON submissions (updated_at, submission_id) WHERE status IN ('failed', 'processing');
+
 -- -- =========================================================================
 -- -- EXPANDED VIEWS (To bypass JOINs in BI tools like Metabase)
 -- -- =========================================================================
@@ -525,3 +531,240 @@ CREATE INDEX idx_submission_metrics_code ON submission_metrics (metric_code);
 -- JOIN submissions s 
 --   ON ds.submission_id = s.submission_id 
 --  AND ds.tenant_code = s.tenant_code;
+
+
+-- =========================================================================
+-- 12. FEEDBACK (Mitra bot conversations now, Google Forms later)
+-- One submissions row per session; feedback_submissions is its 1:1 payload and
+-- feedbacks holds one row per question and one per answer.
+-- See docs/feedback-upload-plan.md.
+-- =========================================================================
+
+CREATE TABLE feedback_submissions (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    submission_id     TEXT NOT NULL,
+    tenant_code       TEXT NOT NULL,
+    source            TEXT NOT NULL, -- a free label (mitra, google_forms, ...): the source whose upload config read the file
+    session_type      TEXT NOT NULL, -- persona key of the export (Youth_Voice, ...); the filter for queries, never the bot id. NOT NULL on a database created with this schema; on an older database the column is added nullable and stays NULL for stored sessions until `python tools/feedback_config.py migrate-legacy` backfills it (see the section below)
+    questionnaire_version TEXT NOT NULL, -- 'V1' | 'V2' ...: stamped at ingest from the config's dated windows. NOT NULL on a new database; NULL on an older one until `migrate-legacy` (same note as session_type)
+    language          TEXT,
+    completion_status TEXT NOT NULL CHECK (completion_status IN ('COMPLETED', 'IN_PROGRESS')),
+    source_ref        TEXT, -- natural key of the response; set for google_forms, NULL for mitra
+    meta_data         JSONB, -- Mitra: {"bot_id": ..., "bot_name": ...}, informational only; the metadata extraction adds an "extraction" object
+    pii_detected      BOOLEAN, -- whole-conversation PII flag from the feedback_metadata_extraction step: NULL = not checked yet, TRUE / FALSE = checked
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    FOREIGN KEY (submission_id, tenant_code)
+        REFERENCES submissions(submission_id, tenant_code) ON DELETE CASCADE,
+    UNIQUE (submission_id, tenant_code),
+    UNIQUE (tenant_code, source_ref) -- NULLs are allowed; guarantees a Google Forms response is stored once
+);
+
+CREATE TABLE feedbacks (
+    id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    submission_id      TEXT NOT NULL,
+    tenant_code        TEXT NOT NULL,
+    session_id         TEXT NOT NULL,
+    program_id         UUID REFERENCES programs(id) ON DELETE SET NULL,
+    source             TEXT NOT NULL,
+    submission_type    TEXT NOT NULL DEFAULT 'feedback',
+    sequence           INT NOT NULL, -- Mitra: CSV sequence + 1 (1 = synthesised first question); Google Forms: 1..n
+    is_follow_up       BOOLEAN NOT NULL DEFAULT FALSE, -- bot probe / follow-up question
+    question_key       TEXT, -- canonical question id (Mitra stage), shared across sources
+    parent_id          UUID REFERENCES feedbacks(id) ON DELETE CASCADE, -- answer -> its question row; NULL for questions and the closing message
+    message            TEXT NOT NULL, -- as spoken in the conversation language
+    translated_message TEXT, -- English
+    language           TEXT,
+    message_at         TIMESTAMPTZ, -- when it was said (from the CSV)
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    FOREIGN KEY (submission_id, tenant_code)
+        REFERENCES submissions(submission_id, tenant_code) ON DELETE CASCADE,
+    UNIQUE (submission_id, tenant_code, sequence)
+);
+
+-- Per-program upload configuration (what to process and how to read it; not the LLM prompts,
+-- those stay in prompts/prompt_version). Versioned JSON settings live in config_version.
+CREATE TABLE config (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    config_source TEXT NOT NULL, -- a free label, [a-z0-9_]{1,40}, validated in code (no CHECK: a new source needs no schema change); 'any' is reserved: the config applies to the stored sessions of every source (feedback_extraction)
+    name          TEXT NOT NULL, -- e.g. 'Youth bot CSV validator'
+    config_type   TEXT NOT NULL, -- 'feedback_upload' (how to read a CSV), 'feedback_extraction' (what the LLM extracts); story/discussion keep env config
+    program_id    UUID REFERENCES programs(id) ON DELETE CASCADE, -- NULL = default for the source and type
+    tenant_code   TEXT NOT NULL REFERENCES tenant(code),
+    leader_id     UUID REFERENCES leader_category(id) ON DELETE SET NULL, -- optional; NULL for the feedback bots
+    session_type  TEXT NOT NULL, -- persona key (Youth_Voice, ...): what the config applies to; a bot is edited many times. NOT NULL on a new database; on an older one the column is added nullable and stays NULL until `python tools/feedback_config.py migrate-legacy` fills it
+    bot_id        TEXT, -- informational only (the bot the first version was written for); never matched
+    bot_name      TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE config_version (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    config_id   UUID NOT NULL REFERENCES config(id) ON DELETE CASCADE,
+    version     INT NOT NULL DEFAULT 1,
+    is_active   BOOLEAN NOT NULL DEFAULT TRUE,
+    config      JSONB NOT NULL, -- columns, sender rule, message_map, questions catalog ...
+    created_by  TEXT,
+    change_note TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    UNIQUE (config_id, version)
+);
+
+-- Every index below spells out IF NOT EXISTS: db.py injects it only for plain index and table
+-- statements (not unique indexes), and this file runs on every startup.
+CREATE INDEX IF NOT EXISTS idx_feedbacks_program_question ON feedbacks (program_id, question_key);
+CREATE INDEX IF NOT EXISTS idx_feedbacks_parent ON feedbacks (parent_id);
+CREATE INDEX IF NOT EXISTS idx_feedbacks_source ON feedbacks (source);
+
+-- Databases created before session_type existed: add the columns. They are nullable there (an old config row and an
+-- old stored session have no persona key; inference is not generic, so the operator supplies it once with
+-- `python tools/feedback_config.py migrate-legacy`, see README "Upgrading an existing database").
+ALTER TABLE config ADD COLUMN IF NOT EXISTS session_type TEXT;
+ALTER TABLE feedback_submissions ADD COLUMN IF NOT EXISTS session_type TEXT;
+ALTER TABLE feedback_submissions ADD COLUMN IF NOT EXISTS questionnaire_version TEXT;
+
+-- Databases created before submissions.session_type existed: the column is added here at every startup (nullable; the
+-- rows already stored are filled once by `python tools/migrate_submissions_geography.py`). The partial index serves the
+-- dashboards' persona filter and its linked state / district drop-downs.
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS session_type TEXT;
+CREATE INDEX IF NOT EXISTS idx_submissions_session_type_geo
+    ON submissions (session_type, state, district) WHERE session_type IS NOT NULL;
+
+-- One config per (tenant, source, type, program, session_type): the bot id and the old key do not take part. The
+-- unique index is created by the function below, which NEVER raises: an older database may hold several config
+-- rows of one (source, type, program) (one per bot, the old design), and then the new index cannot exist yet. The
+-- old bot-keyed index is kept until the new one exists, startup carries on (the app logs a WARNING naming the
+-- table), and `migrate-legacy` finishes the job. Returns TRUE when the new index exists afterwards.
+CREATE OR REPLACE FUNCTION ensure_config_unique_index() RETURNS BOOLEAN
+LANGUAGE plpgsql AS $fn$
+BEGIN
+    -- The only deterministic backfill: a config whose active version already names its session_type (valid
+    -- persona key, same rule as SAFE_CODE_RE) gets that value in the column. Anything else is the operator's call.
+    -- A row whose target key (tenant, source, type, program, session_type) is already held by another row, or is
+    -- named by another unlabelled row too, stays NULL: `migrate-legacy` resolves such duplicates. The block never
+    -- raises either (an old unique index of an earlier release can still object): then nothing is backfilled.
+    BEGIN
+        UPDATE config c SET session_type = v.config ->> 'session_type', updated_at = now()
+        FROM config_version v
+        WHERE v.config_id = c.id AND v.is_active AND c.session_type IS NULL
+          AND jsonb_typeof(v.config -> 'session_type') = 'string'
+          AND (v.config ->> 'session_type') ~ '^[A-Za-z0-9._-]{1,64}$'
+          AND NOT EXISTS (
+              SELECT 1 FROM config o
+              WHERE o.id <> c.id AND o.tenant_code = c.tenant_code AND o.config_source = c.config_source
+                AND o.config_type = c.config_type AND o.program_id IS NOT DISTINCT FROM c.program_id
+                AND o.session_type = v.config ->> 'session_type')
+          AND NOT EXISTS (
+              SELECT 1 FROM config o JOIN config_version ov ON ov.config_id = o.id AND ov.is_active
+              WHERE o.id <> c.id AND o.tenant_code = c.tenant_code AND o.config_source = c.config_source
+                AND o.config_type = c.config_type AND o.program_id IS NOT DISTINCT FROM c.program_id
+                AND o.session_type IS NULL AND jsonb_typeof(ov.config -> 'session_type') = 'string'
+                AND ov.config ->> 'session_type' = v.config ->> 'session_type');
+    EXCEPTION WHEN unique_violation THEN
+        NULL;
+    END;
+
+    IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema()
+                   AND indexname = 'uq_config_tenant_source_type_program_session_type') THEN
+        BEGIN
+            CREATE UNIQUE INDEX uq_config_tenant_source_type_program_session_type
+                ON config (tenant_code, config_source, config_type,
+                           COALESCE(program_id, '00000000-0000-0000-0000-000000000000'), COALESCE(session_type, ''));
+        EXCEPTION WHEN unique_violation THEN
+            RETURN FALSE;
+        END;
+    END IF;
+    -- The new index exists: the older keys (bot id; and the first session_type key, which had no tenant) go.
+    DROP INDEX IF EXISTS uq_config_source_type_program_bot;
+    DROP INDEX IF EXISTS uq_config_source_type_program_session_type;
+    RETURN TRUE;
+END
+$fn$;
+
+SELECT ensure_config_unique_index();
+
+CREATE INDEX IF NOT EXISTS idx_feedback_submissions_session_type ON feedback_submissions (session_type, questionnaire_version);
+
+-- One active version per config.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_config_version_active ON config_version (config_id) WHERE is_active;
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Feedback metadata extraction (one LLM call per stored session; docs/feedback-extraction-and-dots-queries.md).
+-- Databases created before this existed: the column is added here at every startup.
+-- ---------------------------------------------------------------------------------------------------------------
+ALTER TABLE feedback_submissions ADD COLUMN IF NOT EXISTS pii_detected BOOLEAN;
+-- TRUE when the model-based masking found abusive language in an answer (the severities are in meta_data -> extraction ->
+-- masking); NULL when that step did not run for the session. Abuse is NOT a PII flag: filter on this column to leave it out.
+ALTER TABLE feedback_submissions ADD COLUMN IF NOT EXISTS abusive_language BOOLEAN;
+
+-- config.config_source is a free label validated in code ([a-z0-9_]{1,40}; 'any' is the reserved value of the
+-- extraction config), so it has no CHECK. Databases created before this change have one (any name, any list of
+-- sources): drop every CHECK that mentions it. A no-op on a new database and on every later start.
+DO $$
+DECLARE
+    old_check RECORD;
+BEGIN
+    FOR old_check IN
+        SELECT conname FROM pg_constraint
+        WHERE conrelid = 'config'::regclass AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%config_source%'
+    LOOP
+        EXECUTE format('ALTER TABLE config DROP CONSTRAINT %I', old_check.conname);
+    END LOOP;
+END $$;
+
+-- Long form: one row per session per extracted field, so a new field needs no schema change.
+CREATE TABLE feedback_extracted_data (
+    id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    submission_id         TEXT NOT NULL,
+    tenant_code           TEXT NOT NULL,
+    field_name            TEXT NOT NULL, -- state | district | gender | school_type ... (the extraction config's field names)
+    value                 TEXT, -- the band / label, NEVER empty: 'Not answered' (not_provided), 'N/A' (not_applicable), a fallback label (unmapped); several labels joined by ', ' for a multi-value field
+    value_list            TEXT[], -- the individual labels of value (one for a single-value field); count categories with it
+    raw_value             TEXT, -- the respondent's words as the model returned them; kept for unmapped values
+    status                TEXT NOT NULL CHECK (status IN ('extracted', 'not_provided', 'unmapped', 'not_applicable')),
+    confidence            NUMERIC CHECK (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)), -- only if the model gave one
+    justification         TEXT, -- the model's own short reason for the value (or for leaving it empty); NULL if it gave none
+    config_version_id     UUID REFERENCES config_version(id) ON DELETE SET NULL, -- the extraction config version used
+    prompt_version_id     UUID REFERENCES prompt_version(id) ON DELETE SET NULL,
+    extracted_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    FOREIGN KEY (submission_id, tenant_code)
+        REFERENCES submissions(submission_id, tenant_code) ON DELETE CASCADE,
+    UNIQUE (submission_id, tenant_code, field_name)
+);
+
+-- Databases created before the justification existed: the column is added here at every startup.
+ALTER TABLE feedback_extracted_data ADD COLUMN IF NOT EXISTS justification TEXT;
+ALTER TABLE feedback_extracted_data ADD COLUMN IF NOT EXISTS value_list TEXT[];
+-- Databases created before 'not_applicable' existed: replace the CHECK on status (a no-op on a new database and on every later start).
+DO $$
+DECLARE
+    old_check RECORD;
+BEGIN
+    FOR old_check IN
+        SELECT conname FROM pg_constraint
+        WHERE conrelid = 'feedback_extracted_data'::regclass AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%not_provided%' AND pg_get_constraintdef(oid) NOT LIKE '%not_applicable%'
+    LOOP
+        EXECUTE format('ALTER TABLE feedback_extracted_data DROP CONSTRAINT %I', old_check.conname);
+        ALTER TABLE feedback_extracted_data ADD CONSTRAINT feedback_extracted_data_status_check
+            CHECK (status IN ('extracted', 'not_provided', 'unmapped', 'not_applicable'));
+    END LOOP;
+END $$;
+
+-- session_type and questionnaire_version are NOT copied here (a copy would go stale when
+-- tools/questionnaire_versions.py relabels sessions): join feedback_submissions for them.
+CREATE INDEX IF NOT EXISTS idx_feedback_extracted_field_value
+    ON feedback_extracted_data (field_name, value);
+
+CREATE INDEX IF NOT EXISTS idx_feedback_extracted_value_list
+    ON feedback_extracted_data USING GIN (value_list);
