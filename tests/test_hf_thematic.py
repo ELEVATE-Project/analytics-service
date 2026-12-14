@@ -105,7 +105,7 @@ async def test_run_batched_llm_fallback_persistence():
         
         mock_db.pool.acquire = mock_acquire
         
-        with patch("app.temporal.thematic_activity.openrouter_chat_completion", return_value=('{"classified_data": []}', {"prompt_tokens": 1, "completion_tokens": 1})):
+        with patch("app.temporal.thematic_activity.llm_chat_completion", return_value=('{"classified_data": []}', {"prompt_tokens": 1, "completion_tokens": 1})):
             # Force LLM to return empty, triggering `else` branch
             await _run_batched_llm_fallback(
                 pending_items=pending_items,

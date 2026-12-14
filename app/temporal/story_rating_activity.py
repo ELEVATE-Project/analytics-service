@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 from temporalio import activity
 
 from app.config import settings
+from app.services.llm import default_model
 from app.database.db import db
 from app.database.operations import (
     get_submission_type_and_payload,
@@ -171,7 +172,7 @@ async def story_rating_activity(params: Dict[str, Any]) -> Dict[str, Any]:
     submission_id = params["submission_id"]
     tenant_code = params["tenant_code"]
     log_prefix = f"[StoryRating:{submission_id}]"
-    resolved_model = params.get("llm_model") or settings.OPENROUTER_MODEL
+    resolved_model = params.get("llm_model") or default_model()
     resolved_max_tokens = params.get("max_tokens") or settings.LLM_MAX_TOKENS
     resolved_timeout = params.get("llm_timeout_seconds") or settings.LLM_TIMEOUT_SECONDS
 
@@ -215,9 +216,9 @@ async def story_rating_activity(params: Dict[str, Any]) -> Dict[str, Any]:
     usage = {}
     try:
         # --- Phase 3: call the LLM — no DB connection held during this timeout-bound call.
-        from app.services.llm import openrouter_chat_completion, split_llm_usage
+        from app.services.llm import llm_chat_completion, split_llm_usage
         response_text, usage = await asyncio.to_thread(
-            openrouter_chat_completion, full_prompt, model=resolved_model, max_tokens=resolved_max_tokens, timeout=resolved_timeout,
+            llm_chat_completion, full_prompt, model=resolved_model, max_tokens=resolved_max_tokens, timeout=resolved_timeout,
         )
 
         cleaned = response_text.strip()

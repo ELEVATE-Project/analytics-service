@@ -10,13 +10,18 @@ from app.database.db import db
 from app.database.operations import (
     fetch_statements_for_submission,
     insert_analysis_result,
+    insert_llm_log,
     update_submission_status,
     copy_parent_analysis_results,
 )
+from app.services.llm import LlmProviderError, default_model, split_llm_usage
 
 from app.services.classifier import load_setfit_model, predict_setfit_batch
 
 logger = logging.getLogger("analytics_service.temporal.statement_category")
+
+# What _llm_classify stores as the justification when the model's answer is not valid JSON.
+PARSE_ERROR_JUSTIFICATION = "LLM parse error"
 
 
 async def _get_statement_category_prompt(conn) -> Dict[str, Any]:
@@ -41,11 +46,11 @@ def _llm_classify(
     timeout: int = None,
 ):
     """Call the LLM to classify a single statement (blocking)."""
-    from app.services.llm import openrouter_chat_completion
+    from app.services.llm import llm_chat_completion
 
     u_prompt = user_prompt.replace("{{text}}", text)
     prompt = f"{system_prompt}\n\n{u_prompt}"
-    response_text, usage = openrouter_chat_completion(
+    response_text, usage = llm_chat_completion(
         prompt,
         model=model,
         max_tokens=max_tokens,
@@ -66,7 +71,7 @@ def _llm_classify(
         result = json.loads(cleaned)
     except json.JSONDecodeError as e:
         logger.error("Failed to parse LLM response: %s (raw: %s)", e, response_text[:200])
-        result = {"category": "Other", "confidence": 0.0, "justification": "LLM parse error"}
+        result = {"category": "Other", "confidence": 0.0, "justification": PARSE_ERROR_JUSTIFICATION}
 
     return result, usage
 
@@ -150,9 +155,10 @@ async def statement_category_activity(params: Dict[str, Any]) -> Dict[str, Any]:
     semaphore = asyncio.Semaphore(5)
 
     async def _bounded_llm_call(stmt_id, text, sys_prompt, usr_prompt, model, max_tok, timeout):
+        """Returns (result, usage, error_text): error_text is None unless the call itself raised."""
         async with semaphore:
             try:
-                res, _ = await asyncio.to_thread(
+                res, usage = await asyncio.to_thread(
                     _llm_classify,
                     text,
                     sys_prompt,
@@ -161,10 +167,13 @@ async def statement_category_activity(params: Dict[str, Any]) -> Dict[str, Any]:
                     max_tok,
                     timeout,
                 )
-                return res
+                return res, usage, None
             except Exception as e:
                 logger.error("LLM fallback failed for statement [%s]: %s", stmt_id, e)
-                return {"category": "Other", "confidence": 0.0, "justification": f"LLM error: {e}"}
+                # llm_logs gets the provider's own message (status only, never the prompt or the answer) or just the
+                # exception class: a statement is a respondent's words and some exceptions echo their input.
+                error_text = str(e) if isinstance(e, LlmProviderError) else type(e).__name__
+                return {"category": "Other", "confidence": 0.0, "justification": f"LLM error: {e}"}, {}, error_text
 
     for i, stmt in enumerate(statements):
         model_pred = str(predictions[i])
@@ -205,6 +214,7 @@ async def statement_category_activity(params: Dict[str, Any]) -> Dict[str, Any]:
                 )
             )
 
+    llm_log_rows = []
     VALID_CATEGORIES = {"Challenge", "Solution or Action", "Other"}
     _CATEGORY_LOOKUP = {c.lower(): c for c in VALID_CATEGORIES}
 
@@ -212,10 +222,23 @@ async def statement_category_activity(params: Dict[str, Any]) -> Dict[str, Any]:
     if fallback_tasks:
         logger.info("Executing %d LLM fallback calls concurrently...", len(fallback_tasks))
         fallback_results = await asyncio.gather(*fallback_tasks)
-        
+
         # Merge back into results
-        for fallback_idx, llm_res in zip(fallback_indices, fallback_results):
+        for fallback_idx, (llm_res, llm_usage, llm_error) in zip(fallback_indices, fallback_results):
             stmt_id = results[fallback_idx]["statement_id"]
+
+            # One llm_logs row per fallback call (written below with the results): the call's tokens and the
+            # provider's extras, 'failed' when the call raised or its answer was not valid JSON.
+            log_prompt_tokens, log_completion_tokens, log_meta = split_llm_usage(llm_usage)
+            if llm_error is None and llm_res.get("justification") == PARSE_ERROR_JUSTIFICATION:
+                llm_error = "LLM response was not valid JSON"
+            llm_log_rows.append({
+                "prompt_tokens": log_prompt_tokens,
+                "completion_tokens": log_completion_tokens,
+                "status": "failed" if llm_error is not None else "success",
+                "error_message": llm_error,
+                "meta_data": log_meta or None,
+            })
             
             # Validate Category
             raw_pred = str(llm_res.get("category") or "").strip()
@@ -258,6 +281,17 @@ async def statement_category_activity(params: Dict[str, Any]) -> Dict[str, Any]:
                     llm_prediction=r["llm_pred"],
                     threshold=r.get("current_threshold", 0.80),
                     justification=r["justification"],
+                )
+            # Same transaction as the results: the log rows and the classifications are written together or not at all.
+            for log_row in llm_log_rows:
+                await insert_llm_log(
+                    conn,
+                    submission_id=submission_id,
+                    tenant_code=tenant_code,
+                    model_name=llm_model or default_model(),
+                    analysis_type=analysis_type,
+                    prompt_version_id=str(prompt_data["id"]),
+                    **log_row,
                 )
 
     model_only_count = sum(1 for r in results if not r["llm_pred"])

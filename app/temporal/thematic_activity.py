@@ -20,7 +20,7 @@ from app.services.classifier import (
     load_hf_sequence_classification_model,
     predict_hf_multi_theme_batch
 )
-from app.services.llm import openrouter_chat_completion, split_llm_usage
+from app.services.llm import default_model, llm_chat_completion, split_llm_usage
 
 logger = logging.getLogger("analytics_service.temporal.activities")
 
@@ -370,7 +370,7 @@ async def _run_batched_llm_fallback(
             f"to LLM ({resolved_model}, timeout={resolved_timeout}s)..."
         )
         response_text, usage = await asyncio.to_thread(
-            openrouter_chat_completion,
+            llm_chat_completion,
             prompt=full_prompt,
             model=resolved_model,
             max_tokens=resolved_max_tokens,
@@ -419,7 +419,7 @@ async def _run_batched_llm_fallback(
                 conn,
                 submission_id=submission_id,
                 tenant_code=tenant_code,
-                model_name=resolved_model or settings.OPENROUTER_MODEL,
+                model_name=resolved_model or default_model(),
                 analysis_type=analysis_type,
                 prompt_version_id=prompt_version_id,
                 prompt_tokens=prompt_tokens,
@@ -443,7 +443,7 @@ async def _run_batched_llm_fallback(
                         conn,
                         submission_id=submission_id,
                         tenant_code=tenant_code,
-                        model_name=resolved_model or settings.OPENROUTER_MODEL,
+                        model_name=resolved_model or default_model(),
                         analysis_type=analysis_type,
                         prompt_version_id=prompt_version_id,
                         prompt_tokens=prompt_tokens,
@@ -577,7 +577,7 @@ async def thematic_classification_activity(params: Dict[str, Any]) -> Dict[str, 
     """
     submission_id = params.get("submission_id")
     tenant_code = params.get("tenant_code")
-    resolved_model = params.get("llm_model") or params.get("model") or settings.OPENROUTER_MODEL
+    resolved_model = params.get("llm_model") or params.get("model") or default_model()
     resolved_max_tokens = params.get("max_tokens") or settings.LLM_MAX_TOKENS
     resolved_timeout = params.get("llm_timeout_seconds") or params.get("timeout") or settings.LLM_TIMEOUT_SECONDS
     analysis_type = params.get("analysis_type", "thematic_classification")

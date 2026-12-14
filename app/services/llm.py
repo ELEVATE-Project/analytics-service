@@ -7,6 +7,58 @@ from app.config import settings
 
 logger = logging.getLogger("analytics_service.services.llm")
 
+
+class LlmProviderError(RuntimeError):
+    """
+    A provider call failed. `status` is the provider's HTTP status when it answered, None for a timeout or a
+    connection failure. The message holds the provider name and the status only (never the prompt, never the
+    provider's error body, which can echo the prompt); it keeps the form `<Provider> request failed with HTTP <code>`
+    that `sanitize_llm_error` also reads from an error that has no `status`.
+    """
+
+    def __init__(self, message: str, status: Optional[int] = None):
+        super().__init__(message)
+        self.status = status
+
+
+def default_model() -> str:
+    """
+    The global default model: LLM_MODEL when set, otherwise OPENROUTER_MODEL (kept so an existing env keeps working).
+    Read at call time, so a test or a worker restart with a new env sees the new value.
+    """
+    configured = settings.LLM_MODEL.strip()
+    if len(configured) > 0:
+        return configured
+    return settings.OPENROUTER_MODEL
+
+
+def llm_chat_completion(
+    prompt: str,
+    model: Optional[str] = None,
+    max_tokens: Optional[int] = None,
+    timeout: Optional[int] = None,
+) -> Tuple[str, Dict[str, Any]]:
+    """
+    The one entry point of every LLM call of the pipeline: sends `prompt` to the provider chosen at startup by
+    LLM_PROVIDER and returns (answer text, usage). Same arguments for every provider; `model`, `max_tokens` and
+    `timeout` override the global settings for this call only (None: the setting).
+
+    Contract of every provider: the answer is never empty (an empty one raises); `usage` is a dict with integer
+    `prompt_tokens` and `completion_tokens`, plus provider-native extras that `split_llm_usage` puts in meta_data;
+    a failure raises LlmProviderError (a RuntimeError) with the HTTP status when the provider answered; nothing
+    retries inside (Temporal retries); neither the prompt nor the provider's error body is logged or put in a message.
+
+    The backend is looked up by name when called (not stored at import) so a test can patch it.
+    """
+    provider = settings.LLM_PROVIDER
+    if provider == "openrouter":
+        return openrouter_chat_completion(prompt, model=model, max_tokens=max_tokens, timeout=timeout)
+    if provider == "bedrock":
+        from app.services.llm_bedrock import bedrock_chat_completion
+        return bedrock_chat_completion(prompt, model=model, max_tokens=max_tokens, timeout=timeout)
+    raise ValueError(f"Unknown LLM_PROVIDER {provider!r}")
+
+
 def openrouter_chat_completion(
     prompt: str,
     model: Optional[str] = None,
@@ -18,14 +70,15 @@ def openrouter_chat_completion(
     Independent of Temporal and can be called from CLI/scripts.
 
     model/max_tokens/timeout override the global settings for this call only;
-    omit (or pass None) to fall back to OPENROUTER_MODEL/LLM_MAX_TOKENS/LLM_TIMEOUT_SECONDS.
+    omit (or pass None) to fall back to the default model (LLM_MODEL, else OPENROUTER_MODEL)/LLM_MAX_TOKENS/
+    LLM_TIMEOUT_SECONDS. The OpenRouter backend of llm_chat_completion.
 
     Returns (content, usage) — usage is OpenRouter's raw `usage` object (exact
     prompt_tokens/completion_tokens/total_tokens, cost, and provider-specific
     breakdowns), or {} in the unexpected case the response omitted it.
     """
     api_key = settings.OPENROUTER_API_KEY
-    model = model or settings.OPENROUTER_MODEL
+    model = model or default_model()
     max_tokens = max_tokens or settings.LLM_MAX_TOKENS
     timeout = timeout or settings.LLM_TIMEOUT_SECONDS
 
@@ -72,10 +125,10 @@ def openrouter_chat_completion(
         logger.error("OpenRouter HTTP error: status=%s model=%s prompt_chars=%d", e.code, model, len(prompt))
         if settings.LLM_LOG_PAYLOADS:
             logger.error("OpenRouter error body (LLM_LOG_PAYLOADS is on): %s", e.read().decode("utf-8", errors="replace"))
-        raise RuntimeError(f"OpenRouter request failed with HTTP {e.code}") from None
+        raise LlmProviderError(f"OpenRouter request failed with HTTP {e.code}", e.code) from None
     except Exception as e:
         logger.error("OpenRouter connection error: %s model=%s", type(e).__name__, model)
-        raise RuntimeError(f"Failed to connect to OpenRouter: {type(e).__name__}") from None
+        raise LlmProviderError(f"Failed to connect to OpenRouter: {type(e).__name__}") from None
 
     try:
         choice = response_data["choices"][0]
@@ -84,13 +137,13 @@ def openrouter_chat_completion(
     except (KeyError, IndexError, TypeError) as e:
         # The answer can hold the respondents' words: report its shape, not its content.
         shape = sorted(response_data) if isinstance(response_data, dict) else type(response_data).__name__
-        raise RuntimeError(f"Unexpected OpenRouter response shape (top-level keys: {shape})") from None
+        raise LlmProviderError(f"Unexpected OpenRouter response shape (top-level keys: {shape})") from None
 
     if isinstance(content, list):
         content = "\n".join(str(part.get("text", part)) for part in content)
 
     if not content:
-        raise RuntimeError("OpenRouter response did not include content.")
+        raise LlmProviderError("OpenRouter response did not include content.")
 
     usage = response_data.get("usage") or {}
     return content.strip(), usage
@@ -98,7 +151,7 @@ def openrouter_chat_completion(
 
 def split_llm_usage(usage: Optional[Dict[str, Any]]) -> Tuple[int, int, Dict[str, Any]]:
     """
-    Splits an OpenRouter `usage` object into (prompt_tokens, completion_tokens, meta_data)
+    Splits a provider's `usage` dict (OpenRouter's usage object, or the same keys built by another provider) into (prompt_tokens, completion_tokens, meta_data)
     for llm_logs: the first two map to their own dedicated columns (total_tokens is a
     DB-generated column, derived automatically from those two — not stored directly).
     Everything else (cost, cached/reasoning token breakdowns, etc.) goes into meta_data

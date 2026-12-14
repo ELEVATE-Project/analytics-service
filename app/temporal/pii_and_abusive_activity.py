@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 from temporalio import activity
 
 from app.config import settings
+from app.services.llm import default_model
 from app.database.db import db
 from app.database.operations import insert_llm_log, get_submission_type_and_payload
 
@@ -67,7 +68,7 @@ async def pii_and_abusive_language_detection_activity(params: Dict[str, Any]) ->
     tenant_code = params["tenant_code"]
     target_columns = params["target_columns"]
     analysis_type = params.get("analysis_type", "pii_and_abusive_language_detection")
-    resolved_model = params.get("llm_model") or settings.OPENROUTER_MODEL
+    resolved_model = params.get("llm_model") or default_model()
     resolved_max_tokens = params.get("max_tokens") or settings.LLM_MAX_TOKENS
     resolved_timeout = params.get("llm_timeout_seconds") or settings.LLM_TIMEOUT_SECONDS
 
@@ -123,11 +124,11 @@ async def pii_and_abusive_language_detection_activity(params: Dict[str, Any]) ->
         user_prompt = user_prompt_tmpl.replace("{{text}}", json.dumps(input_text_dict, ensure_ascii=False))
 
         # --- Phase 2: call the LLM — no DB connection held during this timeout-bound call.
-        from app.services.llm import openrouter_chat_completion, split_llm_usage
+        from app.services.llm import llm_chat_completion, split_llm_usage
         full_prompt = f"{system_prompt}\n\n{user_prompt}"
 
         response_text, usage = await asyncio.to_thread(
-            openrouter_chat_completion,
+            llm_chat_completion,
             full_prompt, model=resolved_model, max_tokens=resolved_max_tokens, timeout=resolved_timeout,
         )
 
