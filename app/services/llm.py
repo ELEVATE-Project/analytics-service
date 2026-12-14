@@ -146,6 +146,11 @@ def openrouter_chat_completion(
         raise LlmProviderError("OpenRouter response did not include content.")
 
     usage = response_data.get("usage") or {}
+    # The generation id of OpenRouter (what its dashboard and support look a call up by), under the same key the
+    # Bedrock backend uses for the id of its request.
+    request_id = response_data.get("id")
+    if isinstance(usage, dict) and isinstance(request_id, str) and len(request_id) > 0:
+        usage = {**usage, "request_id": request_id[:128]}
     return content.strip(), usage
 
 

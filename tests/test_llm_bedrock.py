@@ -218,6 +218,7 @@ def test_usage_uses_the_pipeline_keys_and_keeps_the_extras(stub):
     assert result == {
         "prompt_tokens": 165, "completion_tokens": 40, "total_tokens": 140, "input_tokens_uncached": 100,
         "cache_read_input_tokens": 60, "cache_write_input_tokens": 5, "stop_reason": "end_turn",
+        "raw_usage": usage, "latency_ms": 5,
     }
 
 
@@ -228,7 +229,8 @@ def test_usage_without_the_optional_fields_has_only_the_core_keys(stub):
     with stub:
         _, result = llm_bedrock.bedrock_chat_completion("the prompt")
     assert result == {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7, "input_tokens_uncached": 3,
-                      "stop_reason": "stop_sequence"}
+                      "stop_reason": "stop_sequence", "raw_usage": {"inputTokens": 3, "outputTokens": 4, "totalTokens": 7},
+                      "latency_ms": 5}
 
 
 def test_usage_feeds_split_llm_usage_into_the_llm_log_columns(stub):
@@ -238,7 +240,78 @@ def test_usage_feeds_split_llm_usage_into_the_llm_log_columns(stub):
         _, result = llm_bedrock.bedrock_chat_completion("the prompt")
     prompt_tokens, completion_tokens, meta = llm.split_llm_usage(result)
     assert (prompt_tokens, completion_tokens) == (11, 8)
-    assert meta == {"input_tokens_uncached": 9, "cache_read_input_tokens": 2, "stop_reason": "end_turn"}
+    assert meta == {"input_tokens_uncached": 9, "cache_read_input_tokens": 2, "stop_reason": "end_turn",
+                    "raw_usage": usage, "latency_ms": 5}
+
+
+# The complete usage, Bedrock's own latency and the request id are kept next to the normalised keys.
+
+# the response of a real call (Dec 2026): extra usage fields the pipeline does not map are part of it
+REAL_USAGE = {"cacheReadInputTokenCount": 0, "cacheReadInputTokens": 0, "cacheWriteInputTokenCount": 0,
+              "cacheWriteInputTokens": 0, "inputTokens": 18, "outputTokens": 29, "serverToolUsage": {}, "totalTokens": 47}
+
+
+def _plain_response(**over):
+    response = {"output": {"message": {"content": [{"text": "ok"}]}}, "stopReason": "end_turn", "usage": dict(REAL_USAGE),
+                "metrics": {"latencyMs": 803}, "ResponseMetadata": {"RequestId": "11111111-2222-3333-4444-555555555555"}}
+    response.update(over)
+    return response
+
+
+def test_the_complete_usage_latency_and_request_id_are_kept(monkeypatch):
+    _use_fake(monkeypatch, _FakeClient(_plain_response()))
+    _, usage = llm_bedrock.bedrock_chat_completion("p")
+    assert usage["raw_usage"] == REAL_USAGE                       # every field, also the ones we do not map
+    assert usage["latency_ms"] == 803
+    assert usage["request_id"] == "11111111-2222-3333-4444-555555555555"
+    assert (usage["prompt_tokens"], usage["completion_tokens"]) == (18, 29)
+
+
+def test_all_of_it_reaches_llm_logs_meta_data_and_is_json_serialisable(monkeypatch):
+    import json
+    _use_fake(monkeypatch, _FakeClient(_plain_response()))
+    _, usage = llm_bedrock.bedrock_chat_completion("p")
+    prompt_tokens, completion_tokens, meta = llm.split_llm_usage(usage)
+    assert (prompt_tokens, completion_tokens) == (18, 29)
+    assert meta["raw_usage"] == REAL_USAGE and meta["latency_ms"] == 803 and meta["request_id"].startswith("11111111")
+    assert "prompt_tokens" not in meta and "total_tokens" not in meta
+    assert json.loads(json.dumps(meta)) == meta                    # insert_llm_log stores it with json.dumps
+
+
+def test_raw_usage_is_a_copy_and_keeps_a_field_aws_adds_later(monkeypatch):
+    response = _plain_response(usage={**REAL_USAGE, "someFutureField": {"a": 1}})
+    _use_fake(monkeypatch, _FakeClient(response))
+    _, usage = llm_bedrock.bedrock_chat_completion("p")
+    assert usage["raw_usage"]["someFutureField"] == {"a": 1}
+    usage["raw_usage"]["inputTokens"] = -1
+    assert response["usage"]["inputTokens"] == 18                  # the response object itself is not shared
+
+
+@pytest.mark.parametrize("response_over,absent", [
+    ({"metrics": {}}, "latency_ms"),
+    ({"metrics": None}, "latency_ms"),
+    ({"metrics": {"latencyMs": "803"}}, "latency_ms"),             # not a number
+    ({"metrics": {"latencyMs": True}}, "latency_ms"),              # a bool is not a latency
+    ({"ResponseMetadata": {}}, "request_id"),
+    ({"ResponseMetadata": {"RequestId": ""}}, "request_id"),
+    ({"ResponseMetadata": {"RequestId": 12345}}, "request_id"),
+    ({"ResponseMetadata": {"RequestId": "<>!? "}}, "request_id"),  # nothing safe left
+    ({"usage": {}}, "raw_usage"),
+])
+def test_a_field_that_is_missing_or_unusable_is_left_out(monkeypatch, response_over, absent):
+    _use_fake(monkeypatch, _FakeClient(_plain_response(**response_over)))
+    _, usage = llm_bedrock.bedrock_chat_completion("p")
+    assert absent not in usage
+    assert usage["prompt_tokens"] >= 0                             # and the call still works
+
+
+def test_the_request_id_keeps_only_safe_characters_and_is_cut(monkeypatch):
+    unsafe = "ab-12_3.4 <script>alert(1)</script>" + "x" * 300
+    _use_fake(monkeypatch, _FakeClient(_plain_response(ResponseMetadata={"RequestId": unsafe})))
+    _, usage = llm_bedrock.bedrock_chat_completion("p")
+    assert len(usage["request_id"]) == 128
+    assert usage["request_id"].startswith("ab-12_3.4scriptalert1script")
+    assert all(c.isalnum() or c in "_.-" for c in usage["request_id"])
 
 
 @pytest.mark.parametrize("usage,prompt_tokens", [

@@ -361,3 +361,39 @@ def test_an_old_style_error_is_classified_the_same_way():
     assert classify_failure(ops.sanitize_llm_error(RuntimeError("OpenRouter request failed with HTTP 429")), 1) is None
     refused = classify_failure(ops.sanitize_llm_error(RuntimeError("OpenRouter request failed with HTTP 400")), 1)
     assert refused is not None and refused.non_retryable is True
+
+
+# ------------------------------------------------------------------------------------------------ OpenRouter request id
+
+def _openrouter_answer(monkeypatch, body):
+    import json as _json
+    from conftest import _FakeHTTPResponse
+    monkeypatch.setattr(settings, "OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(llm.urllib.request, "urlopen",
+                        lambda request, timeout=None: _FakeHTTPResponse(_json.dumps(body).encode("utf-8")))
+
+
+def test_openrouter_usage_gets_the_generation_id_as_request_id(monkeypatch):
+    _openrouter_answer(monkeypatch, {"id": "gen-123-abc", "choices": [{"message": {"content": "ok"}}],
+                                     "usage": {"prompt_tokens": 4, "completion_tokens": 2, "cost": 0.5}})
+    text, usage = llm.openrouter_chat_completion("p")
+    assert text == "ok"
+    assert usage == {"prompt_tokens": 4, "completion_tokens": 2, "cost": 0.5, "request_id": "gen-123-abc"}
+    # and it lands in llm_logs.meta_data next to the cost
+    assert llm.split_llm_usage(usage) == (4, 2, {"cost": 0.5, "request_id": "gen-123-abc"})
+
+
+def test_openrouter_usage_is_unchanged_without_an_id(monkeypatch):
+    _openrouter_answer(monkeypatch, {"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 4}})
+    assert llm.openrouter_chat_completion("p")[1] == {"prompt_tokens": 4}
+
+
+@pytest.mark.parametrize("bad_id", ["", None, 123, ["gen-1"]])
+def test_openrouter_ignores_an_id_that_is_not_a_non_empty_string(monkeypatch, bad_id):
+    _openrouter_answer(monkeypatch, {"id": bad_id, "choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 4}})
+    assert llm.openrouter_chat_completion("p")[1] == {"prompt_tokens": 4}
+
+
+def test_openrouter_request_id_is_cut_to_128_characters(monkeypatch):
+    _openrouter_answer(monkeypatch, {"id": "g" * 300, "choices": [{"message": {"content": "ok"}}], "usage": {}})
+    assert llm.openrouter_chat_completion("p")[1] == {"request_id": "g" * 128}

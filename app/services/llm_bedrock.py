@@ -95,7 +95,7 @@ def _rejects_temperature(error: ClientError) -> bool:
 
 
 def _usage(response: Dict[str, Any]) -> Dict[str, Any]:
-    """The Converse `usage` in the keys the pipeline reads (prompt_tokens, completion_tokens), plus the extras."""
+    """The Converse `usage` in the keys the pipeline reads (prompt_tokens, completion_tokens), plus the extras: the raw usage object, latency and request id."""
     raw = response.get("usage")
     raw = raw if isinstance(raw, dict) else {}
     # Bedrock reports `inputTokens` for the part of the prompt that was NOT served from or written to its prompt cache
@@ -119,6 +119,23 @@ def _usage(response: Dict[str, Any]) -> Dict[str, Any]:
     stop_reason = response.get("stopReason")
     if isinstance(stop_reason, str) and len(stop_reason) > 0:
         usage["stop_reason"] = stop_reason
+    # The complete usage object exactly as Bedrock returned it (also fields we do not map, such as the duplicate
+    # cache counts or a field AWS adds later), so llm_logs.meta_data loses nothing.
+    if len(raw) > 0:
+        usage["raw_usage"] = dict(raw)
+    # Bedrock's own measure of the model call, in milliseconds (our end-to-end time also includes the network).
+    metrics = response.get("metrics")
+    latency = metrics.get("latencyMs") if isinstance(metrics, dict) else None
+    if isinstance(latency, int) and not isinstance(latency, bool):
+        usage["latency_ms"] = latency
+    # The id AWS gives the request (boto3 reads the x-amzn-requestid header): what support asks for. Only safe
+    # characters are kept, and it is cut, since it ends up in a log table.
+    metadata = response.get("ResponseMetadata")
+    request_id = metadata.get("RequestId") if isinstance(metadata, dict) else None
+    if isinstance(request_id, str):
+        request_id = _SAFE_CODE_RE.sub("", request_id)[:128]
+        if len(request_id) > 0:
+            usage["request_id"] = request_id
     return usage
 
 
