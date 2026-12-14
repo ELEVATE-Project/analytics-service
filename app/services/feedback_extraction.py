@@ -157,6 +157,14 @@ class FieldSpec:
     bands: Tuple["Band", ...] = ()    # integer fields only: the number is stored as the label of the band that holds it
     versions: Optional[Tuple[str, ...]] = None   # questionnaire versions that ask this question; None = every version (else N/A)
     applies_when: Optional[Tuple[str, Tuple[str, ...]]] = None   # (earlier field, its values): any other answer there makes this N/A
+    not_answered_label: Optional[str] = None   # category fields only: one of its categories, written instead of 'Not answered'
+    applies_if_answered: Tuple[str, ...] = ()  # applies_when.if_answered_in: values of the earlier field that make this field
+                                               # apply only when the respondent answered it (no answer is then N/A, not Not answered)
+
+    @property
+    def no_answer_label(self) -> str:
+        """The value of this field when the question applies but has no answer: its own label, else 'Not answered'."""
+        return self.not_answered_label if self.not_answered_label is not None else LABEL_NOT_ANSWERED
 
     @property
     def keeps_raw(self) -> bool:
@@ -210,7 +218,7 @@ _NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 _TOP_KEYS = {"schema_version", "persona", "session_type", "source_note", "fields", "pii", "llm", "prompt_name",
              "prompt_variables", "limits", "placeholders", "copy_to_submission"}
 _FIELD_KEYS = {"name", "kind", "description", "categories", "guidance", "provisional", "min", "max", "sensitive",
-               "store_raw", "multi", "aliases", "bands", "versions", "applies_when"}
+               "store_raw", "multi", "aliases", "bands", "versions", "applies_when", "not_answered_label"}
 _LLM_KEYS = {"model", "max_tokens", "timeout_seconds"}
 _PII_KEYS = {"types", "min_digit_run", "min_digit_run_short_groups", "url_tlds", "mask_before_call", "masking_prompt_name",
              "extraction_text"}
@@ -457,10 +465,16 @@ def _parse_bands(raw: Any, categories: Tuple[str, ...], where: str) -> Tuple[Ban
     return tuple(bands)
 
 
-def _parse_applies_when(raw: Any, earlier: List[FieldSpec], where: str) -> Tuple[str, Tuple[str, ...]]:
-    """{"field": <an EARLIER field>, "in": [its values]}: the field is N/A unless that field holds one of them."""
-    if not isinstance(raw, dict) or set(raw) != {"field", "in"}:
-        raise ExtractionConfigError(f'{where}.applies_when must be {{"field": <name>, "in": [<values>]}}')
+def _parse_applies_when(raw: Any, earlier: List[FieldSpec], where: str) -> Tuple[str, Tuple[str, ...], Tuple[str, ...]]:
+    """
+    {"field": <an EARLIER field>, "in": [its values], "if_answered_in": [its values] (optional)}: the field is N/A unless
+    that field holds one of the `in` values, or one of the `if_answered_in` values AND the respondent answered this field
+    (for example education_level of a respondent who is Neither studying nor working: N/A for a bare "I dropped out",
+    the last completed level for "BA dropout"). Returns (field, in values, if_answered_in values).
+    """
+    if not isinstance(raw, dict) or not {"field", "in"} <= set(raw) or set(raw) - {"field", "in", "if_answered_in"}:
+        raise ExtractionConfigError(
+            f'{where}.applies_when must be {{"field": <name>, "in": [<values>], "if_answered_in": [<values>] (optional)}}')
     referenced = next((f for f in earlier if f.name == raw["field"]), None)
     if referenced is None:
         raise ExtractionConfigError(f"{where}.applies_when.field must name a field listed BEFORE this one")
@@ -469,7 +483,13 @@ def _parse_applies_when(raw: Any, earlier: List[FieldSpec], where: str) -> Tuple
     if not isinstance(values, list) or len(values) == 0 or any(v not in allowed for v in values):
         raise ExtractionConfigError(
             f"{where}.applies_when.in must be a non-empty list of values of {referenced.name!r} (its categories or bands)")
-    return referenced.name, tuple(values)
+    if_answered = raw.get("if_answered_in", [])
+    if (not isinstance(if_answered, list) or ("if_answered_in" in raw and len(if_answered) == 0)
+            or any(v not in allowed for v in if_answered) or set(if_answered) & set(values)):
+        raise ExtractionConfigError(
+            f"{where}.applies_when.if_answered_in must be a non-empty list of values of {referenced.name!r} "
+            f"that are not in applies_when.in")
+    return referenced.name, tuple(values), tuple(if_answered)
 
 
 def parse_extraction_config(raw: Any) -> ExtractionConfig:
@@ -606,10 +626,22 @@ def parse_extraction_config(raw: Any) -> ExtractionConfig:
                     not _is_text(v) or v != v.strip() for v in raw_versions) or len(set(raw_versions)) != len(raw_versions):
                 raise ExtractionConfigError(f"{where}.versions must be a non-empty list of distinct version keys")
             versions = tuple(raw_versions)
-        applies_when = _parse_applies_when(item["applies_when"], fields, where) if "applies_when" in item else None
+        applies_when = None
+        applies_if_answered: Tuple[str, ...] = ()
+        if "applies_when" in item:
+            earlier_name, in_values, applies_if_answered = _parse_applies_when(item["applies_when"], fields, where)
+            applies_when = (earlier_name, in_values)
+        not_answered_label: Optional[str] = None
+        if "not_answered_label" in item:
+            # one label for 'no answer' and the config's own no-answer categories (for example Not specified)
+            not_answered_label = item["not_answered_label"]
+            if kind != KIND_CATEGORY:
+                raise ExtractionConfigError(f"{where}: only a category field has a not_answered_label")
+            if not isinstance(not_answered_label, str) or not_answered_label not in categories:
+                raise ExtractionConfigError(f"{where}.not_answered_label must be one of the field's categories")
         fields.append(FieldSpec(name, kind, item["description"].strip(), categories, guidance, provisional,
                                 min_value, max_value, sensitive, store_raw, multi, aliases, bands, versions,
-                                applies_when))
+                                applies_when, not_answered_label, applies_if_answered))
 
     pii_types: Tuple[str, ...] = PII_TYPES
     pii_descriptions: Dict[str, str] = {}
@@ -1250,8 +1282,8 @@ def oversized_result(config: ExtractionConfig) -> ExtractionResult:
     # Nothing was extracted, so no field may carry a real category (an 'Others' gender would be a false statement): every
     # value is 'Not answered', the status `unmapped` keeps the session on the review list, and the justification says why.
     return ExtractionResult(
-        tuple(FieldResult(f.name, LABEL_NOT_ANSWERED, None, STATUS_UNMAPPED, None,
-                          "Not read: a respondent message is longer than the size limit", (LABEL_NOT_ANSWERED,))
+        tuple(FieldResult(f.name, f.no_answer_label, None, STATUS_UNMAPPED, None,
+                          "Not read: a respondent message is longer than the size limit", (f.no_answer_label,))
               for f in config.fields),
         True, ("other",))
 
@@ -1277,8 +1309,13 @@ def complete_result(config: ExtractionConfig, version: Optional[str], asked: Ext
             current = not_applicable_result(spec, f"Not asked in questionnaire version {version}")
         if spec.applies_when is not None:
             earlier, allowed = spec.applies_when
-            if not any(label in allowed for label in results[earlier].value_list):
-                current = not_applicable_result(spec, f"Not asked: {earlier} is not one of the values that lead to this question")
+            held = results[earlier].value_list
+            if not any(label in allowed for label in held):
+                if not any(label in spec.applies_if_answered for label in held):
+                    current = not_applicable_result(spec, f"Not asked: {earlier} is not one of the values that lead to this question")
+                elif current.status == STATUS_NOT_PROVIDED:
+                    # this value of the earlier field leads here only when the respondent answered this field
+                    current = not_applicable_result(spec, f"Not asked: {earlier} leads to this question only when it is answered")
         results[spec.name] = current
     return replace(asked, fields=tuple(results[spec.name] for spec in config.fields))
 
@@ -1403,13 +1440,13 @@ def _map_field(spec: FieldSpec, entry: Mapping[str, Any], config: Optional[Extra
 
 def with_label(spec: FieldSpec, result: FieldResult) -> FieldResult:
     """
-    A value is never empty: a field that was not answered gets 'Not answered', one that could not be mapped its
+    A value is never empty: a field that was not answered gets 'Not answered' (or its not_answered_label), one that could not be mapped its
     fallback label (see `fallback_label`), and `value_list` always lists the labels (one for a single-value field).
     The status keeps what really happened (not_provided / unmapped) with the respondent's words in raw_value.
     """
     value = result.value
     if result.status == STATUS_NOT_PROVIDED:
-        value = LABEL_NOT_ANSWERED
+        value = spec.no_answer_label
     elif value is None:
         value = fallback_label(spec)
     values = result.value_list if len(result.value_list) > 0 and result.value is not None else (value,)
@@ -1542,11 +1579,14 @@ def fallback_label(spec: FieldSpec) -> str:
     """
     The value of a field whose answer cannot be mapped (the model's value is not allowed, an oversized session): the
     field's own Unmapped label when it has one (state, district), else Others when it has that category (a valid
-    answer that is not listed), else Invalid response. A value is never empty.
+    answer that is not listed), else its not_answered_label (a field that folds Invalid response into it), else
+    Invalid response. A value is never empty.
     """
     for label in (LABEL_UNMAPPED, LABEL_OTHERS):
         if any(_norm(c) == _norm(label) for c in spec.categories):
             return next(c for c in spec.categories if _norm(c) == _norm(label))
+    if spec.not_answered_label is not None:
+        return spec.not_answered_label
     return LABEL_INVALID
 
 

@@ -189,7 +189,7 @@ def test_seed_writes_one_active_extraction_config_per_persona_and_never_overwrit
         assert [r["session_type"] for r in rows] == [
             "Educator_Voice", "General_Public_Voice", "Parent_Voice", "Youth_Voice"]
         for r in rows:
-            assert r["config_source"] == "any" and r["version"] == (2 if r["session_type"] == "Parent_Voice" else 1) and r["is_active"] is True
+            assert r["config_source"] == "any" and r["version"] == (3 if r["session_type"] == "Parent_Voice" else 2) and r["is_active"] is True
             assert r["bot_id"] is None
             persona = {p["session_type"]: n for n, p in PERSONAS.items()}[r["session_type"]]
             assert str(r["id"]) == extraction_config_id(r["session_type"])
@@ -203,11 +203,11 @@ def test_seed_writes_one_active_extraction_config_per_persona_and_never_overwrit
         del edited["fields"][2]["guidance"]["Prefer not to say"]
         await conn.execute("UPDATE config_version SET is_active = FALSE WHERE config_id = $1::uuid", config_id)
         await conn.execute(
-            "INSERT INTO config_version (config_id, version, is_active, config) VALUES ($1::uuid, 2, TRUE, $2::jsonb)",
+            "INSERT INTO config_version (config_id, version, is_active, config) VALUES ($1::uuid, (SELECT max(version) + 1 FROM config_version WHERE config_id = $1::uuid), TRUE, $2::jsonb)",
             config_id, json.dumps(edited))
         await seed_config(conn)
         versions = await conn.fetch("SELECT version, is_active FROM config_version WHERE config_id = $1::uuid ORDER BY version", config_id)
-        assert [(v["version"], v["is_active"]) for v in versions] == [(1, False), (2, True)]
+        assert [(v["version"], v["is_active"]) for v in versions] == [(1, False), (2, False), (3, True)]
         assert await conn.fetchval("SELECT count(*) FROM config WHERE config_type = 'feedback_extraction'") == SEED_EXTRACTION_CONFIG_COUNT
     _run(body, legacy=False)
 
@@ -218,9 +218,9 @@ def test_seed_prompt_is_active_and_reseeding_is_idempotent():
         rows = await conn.fetch(
             "SELECT pv.version, pv.is_active, pv.system_prompt, pv.user_prompt FROM prompt_version pv "
             "JOIN prompts p ON p.id = pv.prompt_id WHERE p.analysis_type = 'feedback_metadata_extraction'")
-        # the generic prompt and the four persona prompts: v1 (inactive) and v2 (active)
+        # the generic prompt (v1 inactive, v2 active) and the four persona prompts (v1, v2 inactive, v3 active: Tab 2)
         active = [r for r in rows if r["is_active"]]
-        assert len(rows) == 10 and len(active) == 5 and all(r["version"] == 2 for r in active)
+        assert len(rows) == 14 and len(active) == 5 and sorted(r["version"] for r in active) == [2, 3, 3, 3, 3]
         assert all("{{conversation}}" in r["user_prompt"] and "{{fields}}" in r["system_prompt"] for r in rows)
     _run(body)
 
@@ -449,7 +449,8 @@ def test_missing_config_or_prompt_fails_loudly():
         await conn.execute("UPDATE config_version SET is_active = FALSE WHERE config_id = $1::uuid", extraction_config_id("Youth_Voice"))
         with pytest.raises(RuntimeError, match="No active feedback_extraction config"):
             await extract_submission(pool, sid, "mitra", llm_function=FakeLlm(_answer()))
-        await conn.execute("UPDATE config_version SET is_active = TRUE WHERE config_id = $1::uuid", extraction_config_id("Youth_Voice"))
+        await conn.execute("UPDATE config_version SET is_active = TRUE WHERE config_id = $1::uuid AND version = "
+                           "(SELECT max(version) FROM config_version WHERE config_id = $1::uuid)", extraction_config_id("Youth_Voice"))
         await conn.execute("UPDATE prompt_version SET is_active = FALSE WHERE prompt_id IN "
                            "(SELECT id FROM prompts WHERE analysis_type = 'feedback_metadata_extraction')")
         with pytest.raises(RuntimeError, match="has no active prompt version"):
@@ -470,7 +471,7 @@ def test_config_edit_is_used_by_the_next_run_and_recorded_on_the_rows():
         edited["fields"][2]["guidance"] = {k: v for k, v in edited["fields"][2]["guidance"].items() if k in ("Male", "Female", "Invalid")}
         edited["llm"] = {"model": "cfg/model", "max_tokens": 777}
         await conn.execute("UPDATE config_version SET is_active = FALSE WHERE config_id = $1::uuid", config_id)
-        await conn.execute("INSERT INTO config_version (config_id, version, is_active, config) VALUES ($1::uuid, 2, TRUE, $2::jsonb)",
+        await conn.execute("INSERT INTO config_version (config_id, version, is_active, config) VALUES ($1::uuid, (SELECT max(version) + 1 FROM config_version WHERE config_id = $1::uuid), TRUE, $2::jsonb)",
                            config_id, json.dumps(edited))
         fake = FakeLlm(_answer(gender=("Others", "nb")))
         await extract_submission(pool, sid, "mitra", llm_function=fake)

@@ -93,17 +93,18 @@ def test_four_persona_blocks_each_with_a_leader_category_and_a_program():
 
 def test_every_config_json_is_dollar_quoted_two_space_indented_and_stable():
     raws = re.findall(r"\$cfg\$\n(.*?)\n\$cfg\$::jsonb", SQL, re.DOTALL)
-    assert len(raws) == 12
+    assert len(raws) == 16                 # 11 version-1 rows + Parent v2 + the 4 Tab 2 extraction versions
     for raw in raws:
         assert json.dumps(json.loads(raw), indent=2, ensure_ascii=False) == raw      # a diff of the file stays readable
         assert raw.startswith("{\n  ")
-    assert SQL.count("$cfg$") == 24
+    assert SQL.count("$cfg$") == 32
 
 
 def test_the_file_has_no_other_dollar_quote_and_only_inserts():
-    assert re.findall(r"\$[A-Za-z_]*\$", SQL) == ["$cfg$"] * 24
+    assert re.findall(r"\$[A-Za-z_]*\$", SQL) == ["$cfg$"] * 32
     statements = _statements()
-    assert len(statements) == 1 + 4 * 2 + 11 * 2 + 2         # +1 deactivate UPDATE +1 v2 INSERT for Parent_Voice
+    # +1 deactivate UPDATE +1 v2 INSERT for Parent_Voice, +4 UPDATE +4 INSERT for the Tab 2 extraction versions
+    assert len(statements) == 1 + 4 * 2 + 11 * 2 + 2 + 4 * 2
     for statement in statements:
         assert statement.startswith(("INSERT INTO ", "UPDATE config_version")), statement[:60]
 
