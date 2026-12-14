@@ -72,9 +72,9 @@ def _client(timeout: int) -> Any:
         return client
 
 
-def _converse(model: str, prompt: str, max_tokens: int, timeout: int) -> Dict[str, Any]:
+def _converse(model: str, prompt: str, max_tokens: int, timeout: int, with_temperature: bool = True) -> Dict[str, Any]:
     inference_config: Dict[str, Any] = {"maxTokens": max_tokens}
-    if model not in _no_temperature_models:
+    if with_temperature:
         inference_config["temperature"] = settings.LLM_TEMPERATURE
     return _client(timeout).converse(
         modelId=model,
@@ -84,13 +84,19 @@ def _converse(model: str, prompt: str, max_tokens: int, timeout: int) -> Dict[st
 
 
 def _rejects_temperature(error: ClientError) -> bool:
-    """True for Bedrock's 400 validation error that names `temperature` (the model takes no such setting)."""
+    """
+    True for Bedrock's 400 validation error saying the model does not support `temperature` ("This model doesn't
+    support the temperature field"). A message that only mentions the word, such as an out-of-range value, is not this
+    refusal: dropping the field would silently ignore LLM_TEMPERATURE and be remembered for the life of the process.
+    """
     details = error.response.get("Error") or {}
     status = (error.response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+    message = str(details.get("Message") or "").lower()
     return (
         status == 400
         and details.get("Code") == "ValidationException"
-        and "temperature" in str(details.get("Message") or "").lower()
+        and "temperature" in message
+        and "support" in message
     )
 
 
@@ -164,18 +170,23 @@ def bedrock_chat_completion(
     if settings.LLM_LOG_PAYLOADS:
         logger.debug("[LLM CALL] RAW PROMPT SENT TO MODEL '%s' (LLM_LOG_PAYLOADS is on):\n%s", model, prompt)
 
+    # Decided once per call, from the shared set as it is NOW: the refusal below is judged by whether THIS call sent the
+    # field, not by the set (a concurrent call of the same model may have added it in between, and its refusal is just
+    # as valid for this call).
+    sent_temperature = model not in _no_temperature_models
     try:
         try:
-            response = _converse(model, prompt, max_tokens, timeout)
+            response = _converse(model, prompt, max_tokens, timeout, sent_temperature)
         except ClientError as first:
-            if model in _no_temperature_models or not _rejects_temperature(first):
+            if not sent_temperature or not _rejects_temperature(first):
                 raise
             # The request was refused before the model ran (nothing billed): send it again without the field, and
             # leave the field out for this model from now on. The only repeat inside this backend; the message of
             # the refusal is read here and goes nowhere else.
-            _no_temperature_models.add(model)
-            logger.info("Bedrock model %s accepts no temperature setting; it is left out from now on", model)
-            response = _converse(model, prompt, max_tokens, timeout)
+            if model not in _no_temperature_models:
+                _no_temperature_models.add(model)
+                logger.info("Bedrock model %s accepts no temperature setting; it is left out from now on", model)
+            response = _converse(model, prompt, max_tokens, timeout, False)
     except ClientError as e:
         error = e.response.get("Error") or {}
         status = (e.response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
@@ -215,5 +226,6 @@ def bedrock_chat_completion(
     if len(text) == 0:
         # A reasoning model can spend the whole max_tokens on thinking and return no text: say so (the stop reason
         # is a fixed word, not content).
-        raise LlmProviderError(f"Bedrock response did not include content (stop reason: {usage.get('stop_reason')}).")
+        # The call was answered and billed: the usage travels with the error (see LlmProviderError).
+        raise LlmProviderError(f"Bedrock response did not include content (stop reason: {usage.get('stop_reason')}).", usage=usage)
     return text, usage

@@ -395,5 +395,77 @@ def test_openrouter_ignores_an_id_that_is_not_a_non_empty_string(monkeypatch, ba
 
 
 def test_openrouter_request_id_is_cut_to_128_characters(monkeypatch):
-    _openrouter_answer(monkeypatch, {"id": "g" * 300, "choices": [{"message": {"content": "ok"}}], "usage": {}})
-    assert llm.openrouter_chat_completion("p")[1] == {"request_id": "g" * 128}
+    _openrouter_answer(monkeypatch, {"id": "g" * 300, "choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 1}})
+    assert llm.openrouter_chat_completion("p")[1] == {"prompt_tokens": 1, "request_id": "g" * 128}
+
+
+@pytest.mark.parametrize("empty_usage", [{}, None])
+def test_an_empty_or_missing_usage_stays_empty_even_with_an_id(monkeypatch, empty_usage):
+    """The activities read `if usage:` as "the provider reported tokens": a lone request_id must not flip that."""
+    body = {"id": "gen-1", "choices": [{"message": {"content": "ok"}}]}
+    if empty_usage is not None:
+        body["usage"] = empty_usage
+    _openrouter_answer(monkeypatch, body)
+    assert llm.openrouter_chat_completion("p")[1] == {}
+
+
+# ------------------------------------------------------------------------------------------------ usage of an unusable answer
+
+@pytest.mark.parametrize("content", ["", None, []])
+def test_openrouter_answer_without_content_carries_the_usage_it_was_billed_for(monkeypatch, content):
+    _openrouter_answer(monkeypatch, {"id": "gen-9", "choices": [{"message": {"content": content}, "finish_reason": "length"}],
+                                     "usage": {"prompt_tokens": 40, "completion_tokens": 2048, "cost": 0.01}})
+    with pytest.raises(llm.LlmProviderError, match="did not include content") as caught:
+        llm.openrouter_chat_completion("p")
+    assert caught.value.status is None
+    assert caught.value.usage == {"prompt_tokens": 40, "completion_tokens": 2048, "cost": 0.01, "request_id": "gen-9"}
+
+
+def test_openrouter_answer_without_content_and_without_usage_carries_an_empty_usage(monkeypatch):
+    _openrouter_answer(monkeypatch, {"choices": [{"message": {"content": ""}}]})
+    with pytest.raises(llm.LlmProviderError) as caught:
+        llm.openrouter_chat_completion("p")
+    assert caught.value.usage == {}
+
+
+def test_a_provider_error_has_no_usage_unless_one_is_given():
+    assert llm.LlmProviderError("OpenRouter request failed with HTTP 429", 429).usage is None
+    assert llm.LlmProviderError("x", usage={"prompt_tokens": 1}).usage == {"prompt_tokens": 1}
+
+
+def test_the_sanitiser_text_is_the_same_for_an_error_that_carries_usage():
+    plain = ops.sanitize_llm_error(llm.LlmProviderError("Bedrock response did not include content (stop reason: max_tokens)."))
+    with_usage = ops.sanitize_llm_error(llm.LlmProviderError(
+        "Bedrock response did not include content (stop reason: max_tokens).", usage={"prompt_tokens": 1}))
+    assert str(plain) == str(with_usage) == "LLM call failed (RuntimeError)"
+
+
+# ------------------------------------------------------------------------------------------------ settings errors keep the input out
+
+def test_a_settings_error_does_not_print_the_input_values():
+    # The default error repeats a cut copy of the input: the head of the first setting and the tail of the last one.
+    with pytest.raises(ValueError) as caught:
+        Settings(**_kwargs(AUTH_TOKEN="FAKEHEADxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", BEDROCK_ACCESS_KEY_ID="id",
+                           AZURE_CLIENT_SECRET="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxFAKETAIL"))
+    text = str(caught.value)
+    assert "BEDROCK_ACCESS_KEY_ID and BEDROCK_SECRET_ACCESS_KEY must be set together" in text   # the message stays
+    assert "FAKEHEAD" not in text and "FAKETAIL" not in text and "input_value" not in text
+
+
+def test_the_smoke_tool_reports_an_invalid_configuration_without_the_input_and_exits_2(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    env = {"PATH": os.environ.get("PATH", ""), "AUTH_TOKEN": "FAKEHEADxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+           "LLM_PROVIDER": "bedrock", "BEDROCK_ACCESS_KEY_ID": "FAKEKEYID", "BEDROCK_REGION": "us-east-1",
+           "LLM_MODEL": "global.test.model", "AZURE_CLIENT_SECRET": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxFAKETAIL"}
+    # cwd is an empty directory: the settings read ".env" from the working directory, and a developer's real
+    # BEDROCK_SECRET_ACCESS_KEY there would complete the half key pair and make the tool call AWS (the tool imports the
+    # app through its own path, so it needs no particular cwd)
+    done = subprocess.run([sys.executable, str(root / "tools" / "llm_smoke.py")], cwd=str(tmp_path), env=env,
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 2
+    assert "must be set together" in done.stderr
+    assert "FAKEHEAD" not in done.stderr and "FAKETAIL" not in done.stderr and "FAKEKEYID" not in done.stderr

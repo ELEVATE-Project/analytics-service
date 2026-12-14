@@ -353,6 +353,28 @@ def test_a_reasoning_model_that_used_the_whole_budget_thinking_raises(stub):
     assert SECRET not in str(caught.value)
 
 
+def test_an_answer_without_text_still_carries_the_usage_it_was_billed_for(stub):
+    content = [{"reasoningContent": {"reasoningText": {"text": "thinking " + SECRET}}}]
+    usage = {"inputTokens": 40, "outputTokens": 2048, "totalTokens": 2088}
+    stub.stubber.add_response("converse", _answer(content, stop="max_tokens", usage=usage), _expected())
+    with stub, pytest.raises(llm.LlmProviderError) as caught:
+        llm_bedrock.bedrock_chat_completion("the prompt")
+    carried = caught.value.usage
+    assert (carried["prompt_tokens"], carried["completion_tokens"]) == (40, 2048)
+    assert carried["stop_reason"] == "max_tokens" and carried["raw_usage"] == usage
+    assert SECRET not in str(caught.value) and SECRET not in repr(carried)      # token counts and extras only
+    assert llm.split_llm_usage(carried)[:2] == (40, 2048)
+
+
+def test_a_failure_that_carries_no_usage_has_none(monkeypatch):
+    from botocore.exceptions import ClientError
+    refusal = ClientError({"Error": {"Code": "ThrottlingException"}, "ResponseMetadata": {"HTTPStatusCode": 429}}, "Converse")
+    _use_fake(monkeypatch, _FakeClient(error=refusal))
+    with pytest.raises(llm.LlmProviderError) as caught:
+        llm_bedrock.bedrock_chat_completion("p")
+    assert caught.value.usage is None
+
+
 def test_a_whitespace_only_answer_raises(stub):
     stub.stubber.add_response("converse", _answer([{"text": "  \n "}]), _expected())
     with stub, pytest.raises(llm.LlmProviderError, match="did not include content"):
@@ -813,3 +835,175 @@ def test_the_refusal_message_is_never_logged_or_raised(monkeypatch, caplog):
         llm_bedrock.bedrock_chat_completion("p", model="m1")
     assert SECRET not in caplog.text
 
+
+
+def test_concurrent_first_calls_that_both_sent_temperature_both_retry_without_it(monkeypatch):
+    """
+    The extraction activity runs several calls at once. Two first calls of a model both send `temperature` before either
+    refusal arrives; the first refusal adds the model to the shared set, and the second call must still retry (it did
+    send the field) instead of judging its own refusal by the set that has changed since.
+    """
+    import threading
+
+    both_sent = threading.Barrier(2)
+    state = {"refused": 0}
+    state_lock = threading.Lock()
+    set_updated = threading.Event()
+
+    class _Racing:
+        def __init__(self):
+            self.calls = []
+
+        def converse(self, **kwargs):
+            self.calls.append(kwargs)
+            if "temperature" not in kwargs["inferenceConfig"]:
+                return _answer([{"text": "ok"}])
+            both_sent.wait(timeout=10)
+            with state_lock:
+                state["refused"] += 1
+                second = state["refused"] == 2
+            if second:
+                # the second refusal arrives after the first call has already updated the shared set
+                set_updated.wait(timeout=10)
+            raise _temperature_refusal()
+
+    fake = _use_fake(monkeypatch, _Racing())
+    results = [None, None]
+
+    def run(index):
+        try:
+            results[index] = llm_bedrock.bedrock_chat_completion("p", model="global.no.temperature")[0]
+        except Exception as error:  # noqa: BLE001
+            results[index] = error
+
+    class _SignallingSet(set):
+        def add(self, value):
+            super().add(value)
+            set_updated.set()
+
+    monkeypatch.setattr(llm_bedrock, "_no_temperature_models", _SignallingSet())
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+    assert results == ["ok", "ok"]
+    sent = ["temperature" in call["inferenceConfig"] for call in fake.calls]
+    assert sent.count(True) == 2 and sent.count(False) == 2
+
+
+# ------------------------------------------------------------------------------------------------ botocore wire logging
+
+@pytest.fixture
+def _restore_botocore_logger():
+    botocore_logger = logging.getLogger("botocore")
+    before = botocore_logger.level
+    yield
+    botocore_logger.setLevel(before)
+
+
+def _wire_client(answer_text):
+    """A real boto3 client whose HTTP send is replaced by a canned 200 answer: botocore runs its whole pipeline (and
+    logs as it does in production), but nothing leaves the process."""
+    import io
+    import json
+
+    from botocore.awsrequest import AWSResponse
+
+    body = json.dumps(_answer([{"text": answer_text}])).encode()
+
+    class _Raw:
+        def __init__(self):
+            self._buffer = io.BytesIO(body)
+
+        def stream(self, *args, **kwargs):
+            yield body
+
+        def read(self, *args):
+            return self._buffer.read(*args)
+
+    client = _real_client()
+    client.meta.events.register(
+        "before-send.bedrock-runtime.Converse",
+        lambda request, **kwargs: AWSResponse(request.url, 200, {"content-type": "application/json"}, _Raw()),
+    )
+    return client
+
+
+def test_at_debug_botocore_logs_the_prompt_and_the_answer_unless_quieted(monkeypatch, caplog, _restore_botocore_logger):
+    """Reproduction of the leak: with the root logger at DEBUG botocore's own loggers carry the request and the response."""
+    from app.logging_config import quiet_wire_loggers
+
+    client = _wire_client("the-answer-" + SECRET)
+    monkeypatch.setattr(llm_bedrock, "_client", lambda timeout: client)
+    logging.getLogger("botocore").setLevel(logging.NOTSET)  # as configure_logging leaves it before this change
+    with caplog.at_level(logging.DEBUG):
+        llm_bedrock.bedrock_chat_completion("the-prompt-" + SECRET)
+    assert caplog.text.count(SECRET) >= 2  # request body (botocore.endpoint) and response body (botocore.parsers)
+    caplog.clear()
+
+    quiet_wire_loggers(False)
+    with caplog.at_level(logging.DEBUG):
+        text, _ = llm_bedrock.bedrock_chat_completion("the-prompt-" + SECRET)
+    assert text.endswith(SECRET)  # the call itself is unaffected
+    assert SECRET not in caplog.text
+    assert "prompt_chars=" in caplog.text  # the application's own DEBUG records stay
+
+
+def test_botocore_wire_records_stay_visible_when_payload_logging_is_opted_in(monkeypatch, caplog, _restore_botocore_logger):
+    from app.logging_config import quiet_wire_loggers
+
+    client = _wire_client("the-answer-" + SECRET)
+    monkeypatch.setattr(llm_bedrock, "_client", lambda timeout: client)
+    quiet_wire_loggers(True)
+    with caplog.at_level(logging.DEBUG):
+        llm_bedrock.bedrock_chat_completion("the-prompt-" + SECRET)
+    assert SECRET in caplog.text
+
+
+@pytest.mark.parametrize("payloads, expected", [(False, logging.WARNING), (True, logging.DEBUG)])
+def test_configure_logging_applies_the_botocore_rule(monkeypatch, tmp_path, _restore_botocore_logger, payloads, expected):
+    from app import logging_config
+
+    root = logging.getLogger()
+    saved_handlers, saved_level = list(root.handlers), root.level
+    monkeypatch.setattr(settings, "LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(settings, "LOG_LEVEL", "DEBUG")
+    monkeypatch.setattr(settings, "LLM_LOG_PAYLOADS", payloads)
+    try:
+        logging_config.configure_logging("test")
+        assert logging.getLogger("botocore.endpoint").getEffectiveLevel() == expected
+        assert logging.getLogger("botocore.parsers").getEffectiveLevel() == expected
+        assert logging.getLogger("analytics_service.services.llm_bedrock").getEffectiveLevel() == logging.DEBUG
+    finally:
+        for handler in list(root.handlers):
+            root.removeHandler(handler)
+            handler.close()
+        for handler in saved_handlers:
+            root.addHandler(handler)
+        root.setLevel(saved_level)
+
+
+# ------------------------------------------------------------------------------------------------ what counts as the refusal
+
+@pytest.mark.parametrize("message", [
+    "temperature must be between 0.0 and 1.0",                  # an out-of-range value, not a model without the field
+    "Invalid value for temperature: 1.7",
+])
+def test_a_message_that_only_mentions_temperature_is_not_the_refusal(monkeypatch, message):
+    fake = _use_fake(monkeypatch, _SeqClient(_temperature_refusal(message), _answer([{"text": "ok"}])))
+    with pytest.raises(llm.LlmProviderError, match="HTTP 400"):
+        llm_bedrock.bedrock_chat_completion("p", model="global.some.model")
+    assert len(fake.calls) == 1                                  # no resend
+    assert "global.some.model" not in llm_bedrock._no_temperature_models   # and the model is not remembered
+
+
+@pytest.mark.parametrize("message", [
+    "This model doesn't support the temperature field. Remove temperature and try again.",
+    "The model does not support temperature",
+    "temperature is not supported for this model",
+])
+def test_the_wordings_of_the_real_refusal_are_all_recognised(monkeypatch, message):
+    fake = _use_fake(monkeypatch, _SeqClient(_temperature_refusal(message), _answer([{"text": "ok"}])))
+    assert llm_bedrock.bedrock_chat_completion("p", model="global.no.temperature")[0] == "ok"
+    assert len(fake.calls) == 2

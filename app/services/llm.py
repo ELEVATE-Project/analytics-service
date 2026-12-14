@@ -14,11 +14,17 @@ class LlmProviderError(RuntimeError):
     connection failure. The message holds the provider name and the status only (never the prompt, never the
     provider's error body, which can echo the prompt); it keeps the form `<Provider> request failed with HTTP <code>`
     that `sanitize_llm_error` also reads from an error that has no `status`.
+
+    `usage` is set only when the provider DID answer (and was billed) but the answer was not usable, such as an
+    answer without text because the model spent its whole output budget on reasoning: the same usage dict a
+    successful call returns (token counts and provider extras, never the answer), so the caller can still log the
+    tokens. None for every failure that carries no usage (a refused or unanswered call).
     """
 
-    def __init__(self, message: str, status: Optional[int] = None):
+    def __init__(self, message: str, status: Optional[int] = None, usage: Optional[Dict[str, Any]] = None):
         super().__init__(message)
         self.status = status
+        self.usage = usage
 
 
 def default_model() -> str:
@@ -142,15 +148,18 @@ def openrouter_chat_completion(
     if isinstance(content, list):
         content = "\n".join(str(part.get("text", part)) for part in content)
 
-    if not content:
-        raise LlmProviderError("OpenRouter response did not include content.")
-
     usage = response_data.get("usage") or {}
     # The generation id of OpenRouter (what its dashboard and support look a call up by), under the same key the
     # Bedrock backend uses for the id of its request.
     request_id = response_data.get("id")
-    if isinstance(usage, dict) and isinstance(request_id, str) and len(request_id) > 0:
+    # Only to a usage that has content: an empty one must stay empty, because the activities read `if usage:` as "the
+    # provider reported tokens" and otherwise log 0 tokens instead of their estimate.
+    if isinstance(usage, dict) and len(usage) > 0 and isinstance(request_id, str) and len(request_id) > 0:
         usage = {**usage, "request_id": request_id[:128]}
+
+    if not content:
+        # The call was answered and billed: the usage travels with the error (see LlmProviderError).
+        raise LlmProviderError("OpenRouter response did not include content.", usage=usage if isinstance(usage, dict) else None)
     return content.strip(), usage
 
 

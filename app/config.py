@@ -253,7 +253,11 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
-        extra="ignore"
+        extra="ignore",
+        # A validation error otherwise prints a cut copy of the whole input (`input_value={'AUTH_TOKEN': 'abcd...`),
+        # whose head and tail are the first and last settings of the environment: credential fragments in the
+        # startup traceback and in the output of any tool that loads the settings. The messages themselves stay as they are.
+        hide_input_in_errors=True,
     )
 
     @field_validator("DATABASE_URL")

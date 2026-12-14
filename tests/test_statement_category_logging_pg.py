@@ -80,6 +80,10 @@ def _no_setfit(monkeypatch):
     monkeypatch.setattr(sca, "predict_setfit_batch", lambda model, texts: (["Other"] * len(texts), [0.0] * len(texts)))
     monkeypatch.setattr(settings, "LLM_MODEL", "")
     monkeypatch.setattr(settings, "OPENROUTER_MODEL", "vendor/default-model")
+    # the app's own default threshold is 0.0 (SetFit is never doubted), so without this the LLM fallback runs only on a
+    # developer's .env that sets SETFIT_CONFIDENCE_THRESHOLD (as .env.example does): pin it so CI and a laptop agree
+    monkeypatch.setattr(settings, "SETFIT_CONFIDENCE_THRESHOLD",
+                        {"challenge": 0.90, "solution or action": 0.80, "other": 0.70})
 
 
 def _fake_llm(monkeypatch, answers):
@@ -185,10 +189,14 @@ def test_an_unexpected_exception_logs_only_its_class_never_its_text(monkeypatch)
 
     async def body(conn, sid):
         await sca.statement_category_activity({"submission_id": sid, "tenant_code": "mitra"})
-        return await _logs(conn, sid)
-    logs = _run(body)
+        stored = await conn.fetch(
+            "SELECT justification FROM analysis_results WHERE submission_id = $1 AND analysis_type = 'statement_category'", sid)
+        return await _logs(conn, sid), [r["justification"] for r in stored]
+    logs, justifications = _run(body)
     assert {r["error_message"] for r in logs} == {"ValueError"}
     assert "respondent" not in json.dumps([r["error_message"] for r in logs])
+    # the stored justification is as safe as the log row: the exception class, not its text
+    assert set(justifications) == {"LLM error: ValueError"}
 
 
 def test_an_answer_that_is_not_json_is_a_failed_row_that_keeps_its_tokens(monkeypatch):
@@ -217,3 +225,65 @@ def test_the_log_rows_and_the_results_are_written_together(monkeypatch):
         return await conn.fetchval(
             "SELECT count(*) FROM analysis_results WHERE submission_id = $1 AND analysis_type = 'statement_category'", sid)
     assert _run(body) == 0
+
+
+@pytest.mark.parametrize("message,usage", [
+    ("OpenRouter response did not include content.", OPENROUTER_USAGE),
+    ("Bedrock response did not include content (stop reason: max_tokens).", BEDROCK_USAGE),
+])
+def test_an_answer_without_content_keeps_the_tokens_it_was_billed_for(monkeypatch, message, usage):
+    def answers(prompt):
+        raise llm.LlmProviderError(message, usage=dict(usage))
+    _fake_llm(monkeypatch, answers)
+
+    async def body(conn, sid):
+        await sca.statement_category_activity({"submission_id": sid, "tenant_code": "mitra"})
+        return await _logs(conn, sid)
+    logs = _run(body)
+    assert len(logs) == 3 and {r["status"] for r in logs} == {"failed"}
+    assert {r["error_message"] for r in logs} == {message}
+    assert {(r["prompt_tokens"], r["completion_tokens"]) for r in logs} == {(120, 30)}
+    meta = [json.loads(r["meta_data"]) if isinstance(r["meta_data"], str) else r["meta_data"] for r in logs]
+    assert all(m is not None and "prompt_tokens" not in m for m in meta)
+    if "stop reason" in message:
+        assert {m["stop_reason"] for m in meta} == {"end_turn"}
+
+
+def test_a_failure_without_usage_still_logs_zero_tokens_and_no_meta_data(monkeypatch):
+    def answers(prompt):
+        raise llm.LlmProviderError("Bedrock response did not include content (stop reason: None).", usage={})
+    _fake_llm(monkeypatch, answers)
+
+    async def body(conn, sid):
+        await sca.statement_category_activity({"submission_id": sid, "tenant_code": "mitra"})
+        return await _logs(conn, sid)
+    logs = _run(body)
+    assert {(r["prompt_tokens"], r["completion_tokens"], r["meta_data"]) for r in logs} == {(0, 0, None)}
+
+
+class _ReasoningOnlyBedrock:
+    """A Bedrock client whose model spent the whole output budget thinking: billed usage, no text block."""
+
+    def converse(self, **kwargs):
+        return {"output": {"message": {"content": [{"reasoningContent": {"reasoningText": {"text": "thinking"}}}]}},
+                "stopReason": "max_tokens", "usage": {"inputTokens": 120, "outputTokens": 2048, "totalTokens": 2168},
+                "metrics": {"latencyMs": 9}}
+
+
+def test_through_the_real_bedrock_backend_a_reasoning_only_answer_keeps_its_tokens(monkeypatch):
+    import app.services.llm_bedrock as llm_bedrock
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "bedrock")
+    monkeypatch.setattr(settings, "LLM_MODEL", "global.test.model")
+    monkeypatch.setattr(settings, "BEDROCK_ACCESS_KEY_ID", "FAKEKEYID")
+    monkeypatch.setattr(settings, "BEDROCK_SECRET_ACCESS_KEY", "FAKESECRET")
+    monkeypatch.setattr(llm_bedrock, "_client", lambda timeout: _ReasoningOnlyBedrock())
+
+    async def body(conn, sid):
+        await sca.statement_category_activity({"submission_id": sid, "tenant_code": "mitra"})
+        return await _logs(conn, sid)
+    logs = _run(body)
+    assert len(logs) == 3 and {r["status"] for r in logs} == {"failed"}
+    assert {r["error_message"] for r in logs} == {"Bedrock response did not include content (stop reason: max_tokens)."}
+    assert {(r["prompt_tokens"], r["completion_tokens"]) for r in logs} == {(120, 2048)}
+    meta = [json.loads(r["meta_data"]) if isinstance(r["meta_data"], str) else r["meta_data"] for r in logs]
+    assert {m["stop_reason"] for m in meta} == {"max_tokens"}

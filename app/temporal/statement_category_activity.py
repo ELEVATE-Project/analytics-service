@@ -169,11 +169,14 @@ async def statement_category_activity(params: Dict[str, Any]) -> Dict[str, Any]:
                 )
                 return res, usage, None
             except Exception as e:
-                logger.error("LLM fallback failed for statement [%s]: %s", stmt_id, e)
-                # llm_logs gets the provider's own message (status only, never the prompt or the answer) or just the
-                # exception class: a statement is a respondent's words and some exceptions echo their input.
+                # The provider's own message (status only, never the prompt or the answer) or just the exception
+                # class: a statement is a respondent's words and some exceptions echo their input. The same text goes
+                # to the log line, the stored justification and the llm_logs row.
                 error_text = str(e) if isinstance(e, LlmProviderError) else type(e).__name__
-                return {"category": "Other", "confidence": 0.0, "justification": f"LLM error: {e}"}, {}, error_text
+                logger.error("LLM fallback failed for statement [%s]: %s", stmt_id, error_text)
+                # An answer that was billed but not usable (no text) carries its usage: the row keeps the tokens.
+                failed_usage = e.usage if isinstance(e, LlmProviderError) and isinstance(e.usage, dict) else {}
+                return {"category": "Other", "confidence": 0.0, "justification": f"LLM error: {error_text}"}, failed_usage, error_text
 
     for i, stmt in enumerate(statements):
         model_pred = str(predictions[i])
