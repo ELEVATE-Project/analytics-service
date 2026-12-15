@@ -1867,7 +1867,7 @@ WHERE EXISTS (SELECT 1 FROM config WHERE id = '09e1cd04-4605-54e5-a535-8e21218bb
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid)
 ON CONFLICT (config_id, version) DO NOTHING;
 
--- Tab 2 category changes: version 2 of this extraction config (every earlier version is kept, only deactivated)
+-- Category update: version 2 of this extraction config (every earlier version is kept, only deactivated)
 UPDATE config_version
 SET is_active = FALSE, updated_at = now()
 WHERE config_id = '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid
@@ -2433,7 +2433,7 @@ SELECT '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid, 2, TRUE, $cfg$
     "district": "district"
   }
 }
-$cfg$::jsonb, 'seed', 'Tab 2 category changes: current_activity_status (one value, Studying and working), education_level (undergraduate and postgraduate split), course_details (per-level streams) - one Not specified value for prefer not to say, invalid, not sure and not answered'
+$cfg$::jsonb, 'seed', 'Category update: current_activity_status (one value, Studying and working), education_level (undergraduate and postgraduate split), course_details (per-level streams) - one Not specified value for prefer not to say, invalid, not sure and not answered'
 WHERE EXISTS (SELECT 1 FROM config WHERE id = '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid)
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid AND version = 2)
 ON CONFLICT (config_id, version) DO NOTHING;
@@ -3356,7 +3356,7 @@ WHERE EXISTS (SELECT 1 FROM config WHERE id = '973cd290-fbe9-5e02-9eba-861804e5f
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid AND version = 2)
 ON CONFLICT (config_id, version) DO NOTHING;
 
--- Tab 2 category changes: version 3 of this extraction config (every earlier version is kept, only deactivated)
+-- Category update: version 3 of this extraction config (every earlier version is kept, only deactivated)
 UPDATE config_version
 SET is_active = FALSE, updated_at = now()
 WHERE config_id = '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid
@@ -3808,7 +3808,7 @@ SELECT '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid, 3, TRUE, $cfg$
     "district": "district"
   }
 }
-$cfg$::jsonb, 'seed', 'Tab 2 category changes: respondent_relationship (relatives and parent are Guardian), school_type (Government-aided) - one Not specified value for prefer not to say, invalid, not sure and not answered'
+$cfg$::jsonb, 'seed', 'Category update: respondent_relationship (relatives and parent are Guardian), school_type (Government-aided) - one Not specified value for prefer not to say, invalid, not sure and not answered'
 WHERE EXISTS (SELECT 1 FROM config WHERE id = '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid)
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid AND version = 3)
 ON CONFLICT (config_id, version) DO NOTHING;
@@ -4181,7 +4181,7 @@ WHERE EXISTS (SELECT 1 FROM config WHERE id = '880879eb-a540-53ea-bb7e-074743fa7
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '880879eb-a540-53ea-bb7e-074743fa7d87'::uuid)
 ON CONFLICT (config_id, version) DO NOTHING;
 
--- Tab 2 category changes: version 2 of this extraction config (every earlier version is kept, only deactivated)
+-- Category update: version 2 of this extraction config (every earlier version is kept, only deactivated)
 UPDATE config_version
 SET is_active = FALSE, updated_at = now()
 WHERE config_id = '880879eb-a540-53ea-bb7e-074743fa7d87'::uuid
@@ -4528,7 +4528,7 @@ SELECT '880879eb-a540-53ea-bb7e-074743fa7d87'::uuid, 2, TRUE, $cfg$
     "district": "district"
   }
 }
-$cfg$::jsonb, 'seed', 'Tab 2 category changes: occupation (occupation status instead of sector) - one Not specified value for prefer not to say, invalid, not sure and not answered'
+$cfg$::jsonb, 'seed', 'Category update: occupation (occupation status instead of sector) - one Not specified value for prefer not to say, invalid, not sure and not answered'
 WHERE EXISTS (SELECT 1 FROM config WHERE id = '880879eb-a540-53ea-bb7e-074743fa7d87'::uuid)
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '880879eb-a540-53ea-bb7e-074743fa7d87'::uuid AND version = 2)
 ON CONFLICT (config_id, version) DO NOTHING;
@@ -4864,7 +4864,7 @@ WHERE EXISTS (SELECT 1 FROM config WHERE id = '1e8f69f1-2626-58dc-a0e8-786edcfc5
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '1e8f69f1-2626-58dc-a0e8-786edcfc58fe'::uuid)
 ON CONFLICT (config_id, version) DO NOTHING;
 
--- Tab 2 category changes: version 2 of this extraction config (every earlier version is kept, only deactivated)
+-- Category update: version 2 of this extraction config (every earlier version is kept, only deactivated)
 UPDATE config_version
 SET is_active = FALSE, updated_at = now()
 WHERE config_id = '1e8f69f1-2626-58dc-a0e8-786edcfc58fe'::uuid
@@ -5192,7 +5192,7 @@ SELECT '1e8f69f1-2626-58dc-a0e8-786edcfc58fe'::uuid, 2, TRUE, $cfg$
     "district": "district"
   }
 }
-$cfg$::jsonb, 'seed', 'Tab 2 category changes: institution_type (Government-aided) - one Not specified value for prefer not to say, invalid, not sure and not answered'
+$cfg$::jsonb, 'seed', 'Category update: institution_type (Government-aided) - one Not specified value for prefer not to say, invalid, not sure and not answered'
 WHERE EXISTS (SELECT 1 FROM config WHERE id = '1e8f69f1-2626-58dc-a0e8-786edcfc58fe'::uuid)
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '1e8f69f1-2626-58dc-a0e8-786edcfc58fe'::uuid AND version = 2)
 ON CONFLICT (config_id, version) DO NOTHING;

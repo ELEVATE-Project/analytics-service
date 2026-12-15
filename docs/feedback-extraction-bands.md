@@ -15,7 +15,7 @@ Each persona has its own extraction config (the DOTS metadata columns of its exp
 
 `value_list` always lists the individual labels (one for a single-value field); a **multi** field (`multi`) can hold several, written in the config's order joined by `, ` in `value` (for example `Studying, Working`) and listed in `value_list` (count categories with `value_list`). Labels use sentence case (`Prefer not to say`, `Invalid response`, `Others`, `Not sure`), proper nouns keep their capitals, money and age bands use symbols (`< 12`, `≥ 12 and < 16`, `≥ ₹83,000`). The engine's `Not answered` and `N/A` are never listed in a config's categories.
 
-Other config keys of a field: `aliases` (other spellings of a category, mapped by the code after the model answered: every spelling of Delhi, Orissa, Pondicherry ...), `bands` (a number stored as the label of the band that holds it; the number stays in `raw_value`), `versions` (the questionnaire versions that ask it; the others get `N/A` without asking the model), `applies_when` (`{"field": <an earlier field>, "in": [values], "if_answered_in": [values]}`; any other answer there makes it `N/A`; an `if_answered_in` value makes the field apply only when the respondent answered it, so no answer is `N/A` and not `Not answered`), `not_answered_label` (one of the field's own categories, written instead of `Not answered` for a skipped question and used as the fallback of a field without `Others`: the Tab 2 fields fold Prefer not to say, Invalid response, Not sure, Unclear and Not answered into one `Not specified`), `sensitive` (filled only when the respondent states it explicitly, `raw_value` not stored).
+Other config keys of a field: `aliases` (other spellings of a category, mapped by the code after the model answered: every spelling of Delhi, Orissa, Pondicherry ...), `bands` (a number stored as the label of the band that holds it; the number stays in `raw_value`), `versions` (the questionnaire versions that ask it; the others get `N/A` without asking the model), `applies_when` (`{"field": <an earlier field>, "in": [values], "if_answered_in": [values]}`; any other answer there makes it `N/A`; an `if_answered_in` value makes the field apply only when the respondent answered it, so no answer is `N/A` and not `Not answered`), `not_answered_label` (one of the field's own categories, written instead of `Not answered` for a skipped question and used as the fallback of a field without `Others`: the fields of the category update fold Prefer not to say, Invalid response, Not sure, Unclear and Not answered into one `Not specified`), `sensitive` (filled only when the respondent states it explicitly, `raw_value` not stored).
 
 Configs: `prompt_name` in each config names the persona's prompt exactly:
 
@@ -124,6 +124,19 @@ COMMIT;
 **To point a persona at a different prompt**, add a new prompt row (`INSERT INTO prompts (name, analysis_type) VALUES ('<name>', 'feedback_metadata_extraction')` plus its version 1) and put the exact name in a new config version's `prompt_name`. A `prompt_name` that does not resolve fails loudly; there is no silent fallback to any other prompt.
 
 After a band or prompt change, re-run the affected sessions (one real LLM call each): `python tools/run_feedback_extraction.py run --session-type Youth_Voice --tenant-code <tenant>` without `--only-unprocessed`. Try one or two first with `--limit 2`.
+
+### Reprocessing stored sessions with the latest config
+
+`migrate-scripts/reprocess_feedback_extraction.py` re-extracts stored sessions with the ACTIVE (latest) extraction config and prompt of each persona, using `tools/run_feedback_extraction.py` (called as a subprocess, one `run` per persona, every session: never `--only-unprocessed`, so sessions that were already extracted are extracted again and their rows overwritten). The personas are the ones given with `--session-type` (also `--session_type` or `--persona`; repeatable), or by default every persona that has an active extraction config. Before anything runs it checks that each persona has an active config and that the prompt the config names has an active version, and the report lists the config version and prompt version each persona will use. If one persona fails the check, nothing runs (exit code 2).
+
+```bash
+python migrate-scripts/reprocess_feedback_extraction.py --tenant-code mitra                                  # preflight only: no LLM call
+python migrate-scripts/reprocess_feedback_extraction.py --tenant-code mitra --apply --limit 20 --dry-run     # a sample, nothing written
+python migrate-scripts/reprocess_feedback_extraction.py --tenant-code mitra --apply --retry-failed           # everything
+python migrate-scripts/reprocess_feedback_extraction.py --tenant-code mitra --apply --session-type Youth_Voice    # one persona
+```
+
+`--retry-failed` first sends every `failed` feedback session of the selected personas to `POST /v1/retry-step`, one session at a time, so its workflow status is set again by the normal path (the tool writes the extracted values but never changes a session's status; `--api-url`, `AUTH_TOKEN`); it is skipped with `--dry-run`. `--limit`, `--concurrency` and `--model` are passed to the tool. The report (the tool's aggregates only, no respondent text) is printed and written to `logs/reprocess_feedback_extraction_<UTC time>.json`; the exit code is 1 when a run, a session or a retry failed.
 
 ## How an existing database picks this up
 

@@ -84,7 +84,7 @@ def test_seed_writes_one_active_config_and_one_prompt_per_persona_and_every_prom
     async def body(conn, pool):
         for persona, p in PERSONAS.items():
             versions = await _versions(conn, p["session_type"])
-            # every extraction config got a Tab 2 version (Parent after its v2)
+            # every extraction config got a category-update version (Parent after its v2)
             expected_versions = [(1, False), (2, False), (3, True)] if p["session_type"] == "Parent_Voice" else [(1, False), (2, True)]
             assert [(v["version"], v["is_active"]) for v in versions] == expected_versions
             assert versions[0]["config"] == extraction_config_v1(persona)

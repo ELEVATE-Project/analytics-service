@@ -27,7 +27,7 @@ pytestmark = pytest.mark.skipif(
 BLOCKS = seed_config_blocks()
 YOUTH = PERSONAS["Youth"]
 PARENT = PERSONAS["Parent"]
-COUNTS = {"leader_category": 4, "programs": 4, "config": 11, "config_version": 16}   # 11 v1 + Parent v2 + 4 Tab 2 versions
+COUNTS = {"leader_category": 4, "programs": 4, "config": 11, "config_version": 16}   # 11 v1 + Parent v2 + 4 category-update versions
 
 
 def _run(body, tenant=True):

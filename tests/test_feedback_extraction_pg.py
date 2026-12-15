@@ -218,7 +218,7 @@ def test_seed_prompt_is_active_and_reseeding_is_idempotent():
         rows = await conn.fetch(
             "SELECT pv.version, pv.is_active, pv.system_prompt, pv.user_prompt FROM prompt_version pv "
             "JOIN prompts p ON p.id = pv.prompt_id WHERE p.analysis_type = 'feedback_metadata_extraction'")
-        # the generic prompt (v1 inactive, v2 active) and the four persona prompts (v1, v2 inactive, v3 active: Tab 2)
+        # the generic prompt (v1 inactive, v2 active) and the four persona prompts (v1, v2 inactive, v3 active: category update)
         active = [r for r in rows if r["is_active"]]
         assert len(rows) == 14 and len(active) == 5 and sorted(r["version"] for r in active) == [2, 3, 3, 3, 3]
         assert all("{{conversation}}" in r["user_prompt"] and "{{fields}}" in r["system_prompt"] for r in rows)

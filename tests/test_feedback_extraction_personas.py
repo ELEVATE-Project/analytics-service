@@ -340,7 +340,7 @@ def test_persona_prompts_are_specific_to_their_persona(sql):
     # Educator: the levels and several of them
     assert "High school (classes 9-12)" in prompts["Educator"] and "every band that applies" in prompts["Educator"]
     assert "Government-aided" in prompts["Educator"]
-    # every persona prompt maps refusals, invalid answers and no answer to the one Not specified value of its Tab 2 fields
+    # every persona prompt maps refusals, invalid answers and no answer to the one Not specified value of its updated fields
     for text in prompts.values():
         assert "MUST return \"Not specified\"" in text
     # every persona prompt tells the model how a multi-value answer is written

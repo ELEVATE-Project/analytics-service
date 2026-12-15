@@ -128,7 +128,7 @@ async def _add_config(conn, source, session_type, program_id=YOUTH["program_id"]
 
 
 # 4 personas (Youth, Parent, General Public, Educator): 4 Mitra configs + 3 Google Forms configs (no Educator form)
-# + 4 extraction configs, each with its version 1 (seed_config.sql), Parent's v2 and the 4 Tab 2 extraction versions
+# + 4 extraction configs, each with its version 1 (seed_config.sql), Parent's v2 and the 4 category-update extraction versions
 SEED_COUNTS = {"leader_category": 4, "programs": 4, "config": 11, "config_version": 16}
 
 

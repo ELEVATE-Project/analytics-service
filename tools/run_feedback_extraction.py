@@ -202,7 +202,7 @@ async def _run(args) -> Dict[str, Any]:
 
 def summarise_config(config: Any) -> Dict[str, Any]:
     """
-    {"prompt_name": <name or "(none)">, "fields": [{"name", "kind", "sensitive", "provisional", "multi", "versions", "applies_when"[, "not_answered_label"]}, ...]} of a stored
+    {"prompt_name": <name or "(none)">, "fields": [{"name", "kind", "sensitive", "provisional", "multi", "versions", "applies_when"}, ...]} of a stored
     config JSON, read leniently (a malformed config is still shown, with what can be read); no band lists.
     """
     name = config.get("prompt_name") if isinstance(config, dict) else None
@@ -211,13 +211,10 @@ def summarise_config(config: Any) -> Dict[str, Any]:
     for item in fields if isinstance(fields, list) else []:
         if not isinstance(item, dict):
             continue
-        entry = {"name": item.get("name"), "kind": item.get("kind"),
-                 "sensitive": item.get("sensitive") is True, "provisional": item.get("provisional") is True,
-                 "multi": item.get("multi") is True, "versions": item.get("versions"),
-                 "applies_when": item.get("applies_when")}
-        if "not_answered_label" in item:   # only the fields that set one (the label written instead of Not answered)
-            entry["not_answered_label"] = item.get("not_answered_label")
-        summary.append(entry)
+        summary.append({"name": item.get("name"), "kind": item.get("kind"),
+                        "sensitive": item.get("sensitive") is True, "provisional": item.get("provisional") is True,
+                        "multi": item.get("multi") is True, "versions": item.get("versions"),
+                        "applies_when": item.get("applies_when")})
     return {"prompt_name": name if isinstance(name, str) else NO_PROMPT_LABEL, "fields": summary}
 
 

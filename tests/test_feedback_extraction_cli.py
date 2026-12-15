@@ -301,17 +301,15 @@ def test_show_config_prints_the_active_versions_for_every_persona_or_one(seeded,
     shown = json.loads(out)
     expected = {p["session_type"]: extraction_config_v1(name) for name, p in PERSONAS.items()}
     assert [c["session_type"] for c in shown] == sorted(expected)
-    assert all(c["config_source"] == "any" and c["version"] == (3 if c["session_type"] == "Parent_Voice" else 2) for c in shown)   # the Tab 2 versions
+    assert all(c["config_source"] == "any" and c["version"] == (3 if c["session_type"] == "Parent_Voice" else 2) for c in shown)   # the category-update versions
     for entry in shown:
         seed = expected[entry["session_type"]]
         # the summary follows the active config it prints: its prompt name and every field with kind and flags
-        # (not_answered_label only on the fields that set one)
         assert entry["summary"]["prompt_name"] == seed["prompt_name"] == entry["config"]["prompt_name"]
         assert entry["summary"]["fields"] == [
             {"name": f["name"], "kind": f["kind"], "sensitive": f.get("sensitive", False) is True,
              "provisional": f.get("provisional", False) is True, "multi": f.get("multi", False) is True,
-             "versions": f.get("versions"), "applies_when": f.get("applies_when"),
-             **({"not_answered_label": f["not_answered_label"]} if "not_answered_label" in f else {})}
+             "versions": f.get("versions"), "applies_when": f.get("applies_when")}
             for f in entry["config"]["fields"]]
         assert [f["name"] for f in entry["config"]["fields"]] == [f["name"] for f in seed["fields"]]
         assert "categories" not in json.dumps(entry["summary"])           # the summary carries no band lists
