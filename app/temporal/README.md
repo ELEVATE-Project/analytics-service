@@ -26,7 +26,7 @@ graph TD
     D -- Flagged --o E[Category: Flagged]
     D -- Safe --> F[Step 6: Local Embedding Comparison]
     F -- >= Similarity Threshold --> G[Category: Standard]
-    F -- < Similarity Threshold --> H[Steps 7-8: LLM Fallback via OpenRouter]
+    F -- < Similarity Threshold --> H[Steps 7-8: LLM Fallback via the configured LLM provider]
     H -- >= Confidence Threshold --> I[Category: Standard]
     H -- < Confidence Threshold --> J[Category: Others]
 ```
@@ -69,8 +69,8 @@ Loads all approved themes from the `themes` database table, including names, def
 - Calculates cosine similarity against all approved theme vectors.
 - If similarity >= `SIMILARITY_SCORE_THRESHOLD` (default: `0.65`), the statement is assigned the best-matching theme and marked as **`Standard`**, bypassing LLM fallback.
 
-### Steps 7-8: LLM Fallback (OpenRouter)
-- If the local similarity is low, the statement is sent to the LLM (configured under `OPENROUTER_MODEL`).
+### Steps 7-8: LLM Fallback (OpenRouter or Amazon Bedrock)
+- If the local similarity is low, the statement is sent to the LLM through `llm_chat_completion`, which uses the provider chosen at startup by `LLM_PROVIDER` (`openrouter` by default, or `bedrock`). The model is the step's `llm_model`, otherwise the default model: `LLM_MODEL`, and when that is empty `OPENROUTER_MODEL`.
 - The LLM receives the statement and the list of approved themes, and returns a JSON detailing:
   - `theme_id`: The ID of the matching theme, or `null`.
   - `confidence`: Confidence score (0.0 to 1.0).

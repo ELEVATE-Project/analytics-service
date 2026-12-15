@@ -54,6 +54,14 @@ TEST_ENVIRONMENT = {
     "LLM_MAX_TOKENS": "2048",
     "LLM_TIMEOUT_SECONDS": "60",
     "LLM_LOG_PAYLOADS": "false",
+    # the suite always runs on the OpenRouter provider, whatever the developer's .env says (a Bedrock .env must never
+    # make a unit test build a Bedrock client)
+    "LLM_PROVIDER": "openrouter",
+    "LLM_MODEL": "",
+    "BEDROCK_REGION": "",
+    "BEDROCK_ACCESS_KEY_ID": "",
+    "BEDROCK_SECRET_ACCESS_KEY": "",
+    "BEDROCK_SESSION_TOKEN": "",
     "STORAGE_PROVIDER": "gcp",
     "STORAGE_PUBLIC_BUCKET": "",
     "STORAGE_PRIVATE_BUCKET": "",

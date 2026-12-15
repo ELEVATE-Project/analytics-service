@@ -11,7 +11,7 @@ app/database/feedback_extraction_operations.extract_submission): ONE LLM call wi
 then the field rows (feedback_extracted_data) and the PII flag (feedback_submissions.pii_detected) are written in
 one transaction; a re-run overwrites. --only-unprocessed selects the sessions whose pii_detected is still NULL.
 --dry-run calls the LLM and prints the aggregates but writes nothing (no rows, no llm log). A conversation with no
-respondent answer makes no LLM call. The LLM is the one configured for the application (OPENROUTER_* settings),
+respondent answer makes no LLM call. The LLM is the one configured for the application (LLM_PROVIDER and its settings),
 sessions go to an external provider: confirm the approval for the data before running on real sessions.
 
 Each session is extracted with the prompt its program's extraction config selects (`prompt_name`, required); a name
@@ -284,7 +284,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--only-unprocessed", action="store_true", help="only sessions whose pii_detected is still NULL")
     run.add_argument("--dry-run", action="store_true", help="call the LLM, print aggregates, write nothing")
     run.add_argument("--concurrency", type=_positive, default=4, help="sessions in flight at once (default 4)")
-    run.add_argument("--model", help="LLM model for this run (default: the config's llm, then OPENROUTER_MODEL)")
+    run.add_argument("--model", help="LLM model for this run (default: the config's llm, then LLM_MODEL, then OPENROUTER_MODEL)")
     run.add_argument("--max-tokens", type=_positive, help="max tokens of the answer for this run")
     run.add_argument("--timeout", type=_positive, help="LLM timeout in seconds for this run")
     run.add_argument("--top", type=_positive, default=15, help="most frequent values listed per field (default 15)")

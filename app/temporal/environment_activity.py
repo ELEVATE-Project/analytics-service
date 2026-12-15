@@ -6,6 +6,7 @@ from typing import Dict, Any, List, Optional
 from temporalio import activity
 
 from app.config import settings
+from app.services.llm import default_model
 from app.database.db import db
 from app.database.operations import (
     insert_llm_log,
@@ -43,7 +44,7 @@ async def environment_detection_activity(params: Dict[str, Any]) -> Dict[str, An
     submission_id = params["submission_id"]
     tenant_code = params["tenant_code"]
     analysis_type = params.get("analysis_type", "environment_detection")
-    resolved_model = params.get("llm_model") or settings.OPENROUTER_MODEL
+    resolved_model = params.get("llm_model") or default_model()
     resolved_max_tokens = params.get("max_tokens") or settings.LLM_MAX_TOKENS
     resolved_timeout = params.get("llm_timeout_seconds") or settings.LLM_TIMEOUT_SECONDS
     config_columns = params.get("target_columns") or []
@@ -95,7 +96,7 @@ async def environment_detection_activity(params: Dict[str, Any]) -> Dict[str, An
         full_prompt = f"{system_prompt}\n\n{user_prompt}"
 
         # Call the LLM
-        from app.services.llm import openrouter_chat_completion, split_llm_usage
+        from app.services.llm import llm_chat_completion, split_llm_usage
 
         # Enforce that the LLM timeout is strictly less than the Temporal activity deadline (leave 15s for DB writes/parsing)
         # This prevents orphaned threads blocking forever if Temporal times out the activity.
@@ -108,7 +109,7 @@ async def environment_detection_activity(params: Dict[str, Any]) -> Dict[str, An
             pass  # Executing outside Temporal worker context
 
         response_text, usage = await asyncio.to_thread(
-            openrouter_chat_completion,
+            llm_chat_completion,
             full_prompt, model=resolved_model, max_tokens=resolved_max_tokens, timeout=resolved_timeout,
         )
 

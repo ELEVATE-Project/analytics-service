@@ -6,6 +6,8 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ALLOWED_STORAGE_PROVIDERS = {"gcp", "aws", "azure", "oci"}
+# Which service answers every LLM call. One provider per running process, chosen here at startup.
+ALLOWED_LLM_PROVIDERS = ("openrouter", "bedrock")
 
 class Settings(BaseSettings):
     # Kafka Configuration
@@ -109,6 +111,22 @@ class Settings(BaseSettings):
     DISCUSSION_PARTICIPANTS_MAP: str = Field(
         default='{"men": "Men", "women": "Women", "children": "Children", "teacher": "Teacher", "participant count": "Participant Count"}'
     )
+
+    # LLM provider: openrouter | bedrock. Every model name in this file's settings and in the process steps is
+    # written for the provider that deployment runs (there is no per-step provider and no failover).
+    LLM_PROVIDER: str = Field(default="openrouter")
+    # Global default model. Empty: OPENROUTER_MODEL is used (kept so an existing env keeps working). Required when
+    # LLM_PROVIDER=bedrock, so an OpenRouter slug can never be sent to Bedrock by falling back.
+    LLM_MODEL: str = Field(default="")
+
+    # Amazon Bedrock (LLM_PROVIDER=bedrock). Separate from the AWS_* settings below, which are for S3 storage.
+    # Access key id and secret are required together when LLM_PROVIDER=bedrock. There is deliberately no fallback to
+    # boto3's default credential chain: it reads AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY from the process
+    # environment (which is where the S3 keys end up under docker compose), so Bedrock would silently sign with them.
+    BEDROCK_REGION: str = Field(default="")
+    BEDROCK_ACCESS_KEY_ID: str = Field(default="")
+    BEDROCK_SECRET_ACCESS_KEY: str = Field(default="")
+    BEDROCK_SESSION_TOKEN: str = Field(default="")
 
     # LLM / OpenRouter Configuration
     OPENROUTER_API_KEY: str = Field(default="")
@@ -235,7 +253,11 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
-        extra="ignore"
+        extra="ignore",
+        # A validation error otherwise prints a cut copy of the whole input (`input_value={'AUTH_TOKEN': 'abcd...`),
+        # whose head and tail are the first and last settings of the environment: credential fragments in the
+        # startup traceback and in the output of any tool that loads the settings. The messages themselves stay as they are.
+        hide_input_in_errors=True,
     )
 
     @field_validator("DATABASE_URL")
@@ -256,6 +278,54 @@ class Settings(BaseSettings):
                 f"DATABASE_POOL_MIN_SIZE ({self.DATABASE_POOL_MIN_SIZE}) must not exceed "
                 f"DATABASE_POOL_MAX_SIZE ({self.DATABASE_POOL_MAX_SIZE})."
             )
+        return self
+
+    @field_validator("LLM_PROVIDER")
+    @classmethod
+    def validate_llm_provider(cls, v: str) -> str:
+        provider = v.strip().lower()
+        if provider not in ALLOWED_LLM_PROVIDERS:
+            raise ValueError(f"LLM_PROVIDER must be one of: {', '.join(ALLOWED_LLM_PROVIDERS)}; got {v!r}.")
+        return provider
+
+    @model_validator(mode="after")
+    def validate_llm_provider_settings(self) -> "Settings":
+        # Fail at startup, naming the variable, instead of on the first LLM call of the first submission.
+        has_key_id = len(self.BEDROCK_ACCESS_KEY_ID.strip()) > 0
+        has_secret = len(self.BEDROCK_SECRET_ACCESS_KEY.strip()) > 0
+        if has_key_id != has_secret:
+            raise ValueError("BEDROCK_ACCESS_KEY_ID and BEDROCK_SECRET_ACCESS_KEY must be set together or not at all.")
+        if len(self.BEDROCK_SESSION_TOKEN.strip()) > 0 and not has_key_id:
+            raise ValueError("BEDROCK_SESSION_TOKEN needs BEDROCK_ACCESS_KEY_ID and BEDROCK_SECRET_ACCESS_KEY.")
+        if self.LLM_PROVIDER == "bedrock":
+            if len(self.BEDROCK_REGION.strip()) == 0:
+                raise ValueError("BEDROCK_REGION is required when LLM_PROVIDER=bedrock.")
+            if not has_key_id:
+                raise ValueError(
+                    "BEDROCK_ACCESS_KEY_ID and BEDROCK_SECRET_ACCESS_KEY are required when LLM_PROVIDER=bedrock "
+                    "(the S3 AWS_* settings are never used for Bedrock)."
+                )
+            if len(self.LLM_MODEL.strip()) == 0:
+                raise ValueError(
+                    "LLM_MODEL is required when LLM_PROVIDER=bedrock (a Bedrock model or inference-profile id; "
+                    "OPENROUTER_MODEL is not used as a fallback for Bedrock)."
+                )
+            # An OpenRouter name is <vendor>/<model>; a Bedrock model or inference-profile id never holds a '/'
+            # (an ARN does, and starts with 'arn:'). Catching it here stops a copied OpenRouter name from failing
+            # on every call of a step at runtime.
+            names = [("LLM_MODEL", self.LLM_MODEL)]
+            for setting in ("PROCESS_CONFIG_STORY", "PROCESS_CONFIG_DISCUSSION"):
+                for index, step in enumerate(json.loads(getattr(self, setting))):
+                    if isinstance(step, dict) and isinstance(step.get("llm_model"), str):
+                        names.append((f"{setting}[{index}].llm_model", step["llm_model"]))
+            for label, value in names:
+                name = value.strip()
+                if "/" in name and not name.startswith("arn:"):
+                    raise ValueError(
+                        f"{label} is {value!r}, which looks like an OpenRouter name (<vendor>/<model>); with "
+                        f"LLM_PROVIDER=bedrock it must be a Bedrock model or inference-profile id "
+                        f"(for example global.openai.gpt-6-luna)."
+                    )
         return self
 
     @field_validator("PROCESS_CONFIG_STORY", "PROCESS_CONFIG_DISCUSSION")

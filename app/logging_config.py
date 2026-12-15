@@ -8,6 +8,16 @@ from app.config import settings
 _LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 
 
+def quiet_wire_loggers(log_payloads: bool) -> None:
+    """
+    At LOG_LEVEL=DEBUG botocore logs the full request (botocore.endpoint: the Converse body with the prompt) and the
+    full response (botocore.parsers: the answer) on its own loggers, outside the LLM_LOG_PAYLOADS guard of the
+    application. Those are respondents' words (children included), so botocore stays at WARNING unless the operator
+    opted in with LLM_LOG_PAYLOADS=true. The application's own DEBUG records are not affected.
+    """
+    logging.getLogger("botocore").setLevel(logging.DEBUG if log_payloads else logging.WARNING)
+
+
 def configure_logging(service_name: str) -> None:
     """
     Configures the root logger with a stdout stream plus two rotating file
@@ -51,3 +61,5 @@ def configure_logging(service_name: str) -> None:
     root.addHandler(stream_handler)
     root.addHandler(app_handler)
     root.addHandler(error_handler)
+
+    quiet_wire_loggers(settings.LLM_LOG_PAYLOADS)
