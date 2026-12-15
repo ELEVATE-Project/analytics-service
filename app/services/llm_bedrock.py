@@ -14,7 +14,7 @@ from botocore.exceptions import (
 )
 
 from app.config import settings
-from app.services.llm import LlmProviderError, default_model
+from app.services.llm import LlmProviderError, default_model, safe_request_id
 
 logger = logging.getLogger("analytics_service.services.llm_bedrock")
 
@@ -134,14 +134,12 @@ def _usage(response: Dict[str, Any]) -> Dict[str, Any]:
     latency = metrics.get("latencyMs") if isinstance(metrics, dict) else None
     if isinstance(latency, int) and not isinstance(latency, bool):
         usage["latency_ms"] = latency
-    # The id AWS gives the request (boto3 reads the x-amzn-requestid header): what support asks for. Only safe
-    # characters are kept, and it is cut, since it ends up in a log table.
+    # The id AWS gives the request (boto3 reads the x-amzn-requestid header): what support asks for. Filtered and cut
+    # by safe_request_id, the same rule as the OpenRouter backend, since it ends up in a log table.
     metadata = response.get("ResponseMetadata")
-    request_id = metadata.get("RequestId") if isinstance(metadata, dict) else None
-    if isinstance(request_id, str):
-        request_id = _SAFE_CODE_RE.sub("", request_id)[:128]
-        if len(request_id) > 0:
-            usage["request_id"] = request_id
+    request_id = safe_request_id(metadata.get("RequestId") if isinstance(metadata, dict) else None)
+    if request_id is not None:
+        usage["request_id"] = request_id
     return usage
 
 

@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import urllib.error
 import urllib.request
 from typing import Any, Dict, Optional, Tuple
@@ -25,6 +26,21 @@ class LlmProviderError(RuntimeError):
         super().__init__(message)
         self.status = status
         self.usage = usage
+
+
+_UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9_.-]")
+
+
+def safe_request_id(value: Any) -> Optional[str]:
+    """
+    The id a provider gave a request (OpenRouter's generation id, Bedrock's RequestId) as it may be stored in
+    llm_logs.meta_data: only letters, digits, '_', '.' and '-', at most 128 characters. None when it is not a string or
+    nothing safe is left. The characters are filtered BEFORE the cut, so the limit applies to what is stored.
+    """
+    if not isinstance(value, str):
+        return None
+    cleaned = _UNSAFE_ID_CHARS.sub("", value)[:128]
+    return cleaned or None
 
 
 def default_model() -> str:
@@ -151,11 +167,11 @@ def openrouter_chat_completion(
     usage = response_data.get("usage") or {}
     # The generation id of OpenRouter (what its dashboard and support look a call up by), under the same key the
     # Bedrock backend uses for the id of its request.
-    request_id = response_data.get("id")
+    request_id = safe_request_id(response_data.get("id"))
     # Only to a usage that has content: an empty one must stay empty, because the activities read `if usage:` as "the
     # provider reported tokens" and otherwise log 0 tokens instead of their estimate.
-    if isinstance(usage, dict) and len(usage) > 0 and isinstance(request_id, str) and len(request_id) > 0:
-        usage = {**usage, "request_id": request_id[:128]}
+    if isinstance(usage, dict) and len(usage) > 0 and request_id is not None:
+        usage = {**usage, "request_id": request_id}
 
     if not content:
         # The call was answered and billed: the usage travels with the error (see LlmProviderError).

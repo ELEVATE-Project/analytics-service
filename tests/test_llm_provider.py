@@ -469,3 +469,47 @@ def test_the_smoke_tool_reports_an_invalid_configuration_without_the_input_and_e
     assert done.returncode == 2
     assert "must be set together" in done.stderr
     assert "FAKEHEAD" not in done.stderr and "FAKETAIL" not in done.stderr and "FAKEKEYID" not in done.stderr
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("gen-1797263449-FLnPmkNEawqKd2PCyLnZX", "gen-1797263449-FLnPmkNEawqKd2PCyLnZX"),   # a real shape is unchanged
+    ("11111111-2222-3333-4444-555555555555", "11111111-2222-3333-4444-555555555555"),
+    ("gen-1\n<bad>", "gen-1bad"),                                                       # newline and brackets are dropped
+    ("a b\tc;d'e\"f", "abcdef"),
+    ("<>!? \n", None),                                                                  # nothing safe left: no id
+    ("", None), (None, None), (123, None), (["gen-1"], None),
+])
+def test_safe_request_id(raw, expected):
+    assert llm.safe_request_id(raw) == expected
+
+
+def test_safe_request_id_filters_before_it_cuts():
+    # 200 unsafe characters in front must not use up the 128-character limit
+    assert llm.safe_request_id("<" * 200 + "x" * 300) == "x" * 128
+
+
+def test_openrouter_stores_only_safe_characters_of_the_generation_id(monkeypatch):
+    _openrouter_answer(monkeypatch, {"id": "gen-1\n<bad>", "choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 4}})
+    assert llm.openrouter_chat_completion("p")[1] == {"prompt_tokens": 4, "request_id": "gen-1bad"}
+
+
+def test_openrouter_leaves_the_id_out_when_nothing_safe_remains(monkeypatch):
+    _openrouter_answer(monkeypatch, {"id": "<>\n", "choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 4}})
+    assert llm.openrouter_chat_completion("p")[1] == {"prompt_tokens": 4}
+
+
+# ------------------------------------------------------------------------------------------------ the boto3 floor
+
+def test_both_requirement_files_pin_a_boto3_that_knows_the_cache_token_fields():
+    """botocore before 1.37.24 drops cacheReadInputTokens / cacheWriteInputTokens while parsing a Converse answer, so the
+    logged prompt tokens would be only the uncached part. boto3 1.37.24 requires botocore>=1.37.24 (checked on PyPI)."""
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    floors = {}
+    for name in ("requirements.txt", "requirements-prod.txt"):
+        match = re.search(r"^boto3\s*>=\s*([0-9.]+)\s*$", (root / name).read_text(encoding="utf-8"), re.M)
+        assert match is not None, f"{name} has no boto3 floor"
+        floors[name] = tuple(int(part) for part in match.group(1).split("."))
+    assert floors["requirements.txt"] == floors["requirements-prod.txt"]
+    assert all(floor >= (1, 37, 24) for floor in floors.values())

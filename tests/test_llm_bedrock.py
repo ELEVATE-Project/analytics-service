@@ -1007,3 +1007,8 @@ def test_the_wordings_of_the_real_refusal_are_all_recognised(monkeypatch, messag
     fake = _use_fake(monkeypatch, _SeqClient(_temperature_refusal(message), _answer([{"text": "ok"}])))
     assert llm_bedrock.bedrock_chat_completion("p", model="global.no.temperature")[0] == "ok"
     assert len(fake.calls) == 2
+
+
+def test_the_request_id_goes_through_the_shared_filter(monkeypatch):
+    _use_fake(monkeypatch, _FakeClient(_plain_response(ResponseMetadata={"RequestId": "req-1\n<bad>"})))
+    assert llm_bedrock.bedrock_chat_completion("p")[1]["request_id"] == "req-1bad"
