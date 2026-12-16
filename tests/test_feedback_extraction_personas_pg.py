@@ -180,7 +180,10 @@ def _with_masking(extraction_fake):
 def test_each_persona_extracts_with_its_own_prompt_and_stores_every_dots_field_and_the_integer_as_a_decimal_string():
     async def body(conn, pool):
         for persona, p in PERSONAS.items():
-            config = fx.parse_extraction_config(extraction_config_v1(persona))
+            # the ACTIVE config of the persona (the category-update version), as seeded into this database
+            config = fx.parse_extraction_config(await conn.fetchval(
+                "SELECT cv.config FROM config_version cv JOIN config c ON c.id = cv.config_id "
+                "WHERE c.config_type = 'feedback_extraction' AND c.session_type = $1 AND cv.is_active", p["session_type"]))
             # the sessions of this test are stamped V1: the model is asked (and answers) only the fields V1 asks
             values = {f.name: {"value": None, "raw": None} for f in config.fields_for("V1")}
             if "age" in values:

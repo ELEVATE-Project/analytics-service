@@ -136,6 +136,7 @@ UPDATED = {"Youth_Voice": (2, ["current_activity_status", "education_level", "co
         "Parent_Voice": (3, ["respondent_relationship", "school_type"]),
         "General_Public_Voice": (2, ["occupation"]),
         "Educator_Voice": (2, ["institution_type"])}
+DROPPED = {"Parent_Voice": {"child_grade"}}      # product removed the Children by Class/Grade metric
 PERSONA_OF = {"Youth_Voice": "Youth", "Parent_Voice": "Parent", "General_Public_Voice": "General Public",
               "Educator_Voice": "Educator"}
 
@@ -147,7 +148,8 @@ def test_each_updated_version_parses_and_changes_only_its_listed_fields(session_
     assert version == expected_version
     fx.parse_extraction_config(raw)
     v1 = extraction_config_v1(PERSONA_OF[session_type])
-    assert [f["name"] for f in raw["fields"]] == [f["name"] for f in v1["fields"]]       # the same DOTS columns
+    kept = [f["name"] for f in v1["fields"] if f["name"] not in DROPPED.get(session_type, set())]
+    assert [f["name"] for f in raw["fields"]] == kept                                     # the same DOTS columns, minus dropped
     for name in changed:
         field = _fields(raw)[name]
         assert field["not_answered_label"] == NS and field["categories"][-1] == NS
@@ -203,9 +205,16 @@ def _complete(config, **values):
     return {f.field_name: (f.value, f.status) for f in fx.complete_result(config, None, asked).fields}
 
 
-def test_a_bare_dropout_is_neither_studying_nor_working_and_the_education_level_is_na():
-    result = _complete(_dropout_config(), status=("Neither studying nor working", "I dropped out"))
+def test_neither_studying_nor_working_with_nothing_about_education_gives_na():
+    result = _complete(_dropout_config(), status=("Neither studying nor working", "I look after my family"))
     assert result == {"status": ("Neither studying nor working", "extracted"), "level": ("N/A", "not_applicable")}
+
+
+def test_a_bare_dropout_keeps_the_not_specified_education_level():
+    # product: "I dropped out" without the course or class is Not specified (the prompt returns it), not N/A
+    result = _complete(_dropout_config(), status=("Neither studying nor working", "I dropped out"),
+                       level=(NS, "I dropped out"))
+    assert result == {"status": ("Neither studying nor working", "extracted"), "level": (NS, "extracted")}
 
 
 def test_a_ba_dropout_keeps_the_last_completed_level():
@@ -254,3 +263,205 @@ def test_the_seeded_dropout_rule_and_multi_school_type():
     assert parent["school_type"]["multi"] is True and "multi" not in parent["respondent_relationship"]
     assert "board" in parent["school_type"]["guidance"]["Others"]
     assert "multi" not in _fields(_updated_config("Educator_Voice")[1])["institution_type"]
+
+
+# ------------------------------------------------------------------------------------------------ PR #54 review fixes
+
+STATUS = _cat("status", ["Studying", "Working", "Self-employed", "Studying and working", "Others", NS],
+              not_answered_label=NS,
+              combines={"Studying and working": [["Studying", "Working"], ["Studying", "Self-employed"]]})
+
+
+def _one(config, name, value, raw="words"):
+    result = fx.parse_model_response(_answer(config, **{name: (value, raw)}), config, require_pii=False)
+    field = {f.field_name: f for f in result.fields}[name]
+    return field.value, field.status, field.value_list
+
+
+def test_a_list_for_a_one_value_field_that_is_a_combination_is_the_combined_category():
+    config = fx.parse_extraction_config(_raw(STATUS))
+    assert _one(config, "status", ["Studying", "Working"]) == ("Studying and working", "extracted", ("Studying and working",))
+    assert _one(config, "status", ["self-employed", "studying"]) == ("Studying and working", "extracted", ("Studying and working",))
+
+
+def test_a_list_of_one_category_for_a_one_value_field_is_that_category():
+    config = fx.parse_extraction_config(_raw(STATUS))
+    assert _one(config, "status", ["Working"]) == ("Working", "extracted", ("Working",))
+    assert _one(config, "status", ["Working", NS]) == ("Working", "extracted", ("Working",))    # Not specified gives way
+    assert _one(config, "status", ["skip"], raw=None)[1] == "not_provided"
+
+
+def test_any_other_list_for_a_one_value_field_is_unmapped_and_does_not_fail_the_session():
+    config = fx.parse_extraction_config(_raw(STATUS))
+    result = fx.parse_model_response(_answer(config, status=(["Working", "Self-employed"], "a job and a shop")), config,
+                                     require_pii=False)
+    field = result.fields[0]
+    assert (field.value, field.status, field.raw_value) == ("Others", "unmapped", "a job and a shop")
+    no_others = fx.parse_extraction_config(_raw(RELATIONSHIP))
+    assert _one(no_others, "relationship", ["Mother", "Father"], raw="both of us") == (NS, "unmapped", (NS,))
+
+
+@pytest.mark.parametrize("combines, match", [
+    ({"Retired": [["Studying", "Working"]]}, "not a category"),
+    ({"Studying and working": [["Studying"]]}, "at least two"),
+    ({"Studying and working": [["Studying", "Studying and working"]]}, "at least two"),
+    ({"Studying and working": [["Studying", "Working"], ["Working", "Studying"]]}, "same combination"),
+    ({"Studying and working": "Studying + Working"}, "non-empty list"),
+])
+def test_the_parser_refuses_a_bad_combines(combines, match):
+    field = _cat("status", ["Studying", "Working", "Studying and working"], combines=combines)
+    with pytest.raises(fx.ExtractionConfigError, match=match):
+        fx.parse_extraction_config(_raw(field))
+
+
+def test_combines_is_only_for_a_one_value_category_field():
+    field = _cat("status", ["Studying", "Working", "Studying and working"], multi=True,
+                 combines={"Studying and working": [["Studying", "Working"]]})
+    with pytest.raises(fx.ExtractionConfigError, match="single-value"):
+        fx.parse_extraction_config(_raw(field))
+
+
+def _course_config():
+    level = _cat("level", ["Grade 11 to 12", "Skill programs", "Undergraduate studies", NS], not_answered_label=NS)
+    course = _cat("course", ["Science", "Healthcare", "Engineering & Technology", "Others", NS], not_answered_label=NS,
+                  applies_when={"field": "level", "in": ["Grade 11 to 12", "Skill programs", "Undergraduate studies"]},
+                  allowed_by={"field": "level", "values": {
+                      "Grade 11 to 12": ["Science", "Others", NS],
+                      "Skill programs": ["Healthcare", "Others", NS],
+                      "Undergraduate studies": ["Engineering & Technology", "Others", NS]}})
+    return fx.parse_extraction_config(_raw(level, course))
+
+
+def test_a_course_of_another_level_is_unmapped_with_the_models_answer_kept():
+    config = _course_config()
+    asked = fx.parse_model_response(_answer(config, level=("Skill programs", "ITI"),
+                                            course=("Engineering & Technology", "electrician course")), config,
+                                    require_pii=False)
+    course = {f.field_name: f for f in fx.complete_result(config, None, asked).fields}["course"]
+    assert (course.value, course.status, course.raw_value) == ("Others", "unmapped", "electrician course")
+    assert "level" in course.justification and "electrician" not in course.justification
+    assert _complete(config, level=("Grade 11 to 12", "class 12"), course=("Healthcare", "nursing"))["course"] == (
+        "Others", "unmapped")
+
+
+def test_a_course_of_its_own_level_and_not_specified_are_kept():
+    config = _course_config()
+    assert _complete(config, level=("Undergraduate studies", "b.tech"), course=("Engineering & Technology", "b.tech")) == {
+        "level": ("Undergraduate studies", "extracted"), "course": ("Engineering & Technology", "extracted")}
+    assert _complete(config, level=("Skill programs", "ITI"), course=("Healthcare", "nursing aide"))["course"] == (
+        "Healthcare", "extracted")
+    assert _complete(config, level=("Skill programs", "ITI"))["course"] == (NS, "not_provided")
+    assert _complete(config, level=("Grade 11 to 12", "class 11"), course=(NS, "won't say"))["course"] == (NS, "extracted")
+
+
+@pytest.mark.parametrize("allowed_by, match", [
+    ({"field": "course", "values": {"Science": ["Science"]}}, "BEFORE"),
+    ({"field": "level", "values": {"PhD": ["Science"]}}, "not a category"),
+    ({"field": "level", "values": {"Grade 11 to 12": ["Biology"]}}, "distinct categories"),
+    ({"field": "level", "values": {"Grade 11 to 12": []}}, "distinct categories"),
+    ({"field": "level"}, "allowed_by must be"),
+])
+def test_the_parser_refuses_a_bad_allowed_by(allowed_by, match):
+    level = _cat("level", ["Grade 11 to 12", NS])
+    with pytest.raises(fx.ExtractionConfigError, match=match):
+        fx.parse_extraction_config(_raw(level, _cat("course", ["Science", NS], allowed_by=allowed_by)))
+
+
+def test_the_prompt_shows_the_values_of_each_level_and_the_combinations():
+    status = fx.parse_extraction_config(_raw(STATUS))
+    rendered = fx._render_fields(status)
+    assert "One value, never a list: Studying + Working is Studying and working; Studying + Self-employed is " \
+           "Studying and working" in rendered
+    rendered = fx._render_fields(_course_config())
+    assert "Allowed values for each level: Grade 11 to 12: Science; Others; Not specified | Skill programs:" in rendered
+
+
+# ------------------------------------------------------------------------------------------------ the seeded fixes
+
+def _youth():
+    return fx.parse_extraction_config(_updated_config("Youth_Voice")[1])
+
+
+def test_seeded_youth_activity_list_studying_and_working_is_one_value():
+    config = _youth()
+    assert _one(config, "current_activity_status", ["Studying", "Working"]) == (
+        "Studying and working", "extracted", ("Studying and working",))
+    assert _one(config, "current_activity_status", ["Studying", "Self-employed"])[0] == "Studying and working"
+    assert _one(config, "current_activity_status", ["Working", "Looking for work/unemployed"])[1] == "unmapped"
+
+
+def test_seeded_youth_courses_are_checked_against_the_level():
+    config = _youth()
+
+    def course(level, value):
+        asked = fx.parse_model_response(_answer(config, current_activity_status=("Studying", "studying"),
+                                                education_level=(level, "x"), course_details=(value, "y")), config,
+                                        require_pii=False)
+        field = {f.field_name: f for f in fx.complete_result(config, None, asked).fields}["course_details"]
+        return field.value, field.status
+
+    assert course("Skill programs", "Engineering & Technology") == ("Others", "unmapped")
+    assert course("Grade 11 to 12", "Healthcare") == ("Others", "unmapped")
+    assert course("Grade 11 to 12", "Arts/humanities") == ("Arts/humanities", "extracted")
+    assert course("Undergraduate studies", "Skill programs") == ("Skill programs", "extracted")
+    assert course("Postgraduate studies", "Hospitality & Aviation") == ("Hospitality & Aviation", "extracted")
+    assert course("Skill programs", "Hospitality") == ("Hospitality", "extracted")
+    assert course("Undergraduate studies", "Hospitality") == ("Others", "unmapped")
+
+
+def test_seeded_youth_courses_of_each_level_follow_the_doc():
+    allowed = _fields(_updated_config("Youth_Voice")[1])["course_details"]["allowed_by"]
+    assert allowed["field"] == "education_level"
+    values = allowed["values"]
+    assert values["Grade 11 to 12"] == ["Science", "Commerce", "Arts/humanities", "Skill programs", "Others", NS]
+    assert values["Undergraduate studies"] == values["Postgraduate studies"]
+    assert len(values["Undergraduate studies"]) == 11 and len(values["Skill programs"]) == 10
+    every_course = set(_fields(_updated_config("Youth_Voice")[1])["course_details"]["categories"])
+    assert set().union(*map(set, values.values())) == every_course     # every course belongs to some level
+
+
+def test_seeded_youth_college_answer_is_valid_and_bare_dropout_is_not_specified():
+    fields = _fields(_updated_config("Youth_Voice")[1])
+    institution = fields["institution_type"]
+    assert "college is valid" in institution["description"] and "Invalid response" not in institution["description"]
+    assert "college" not in institution["guidance"]["Invalid response"]
+    level = fields["education_level"]
+    assert "only says they dropped out, without the course or class, is Not specified" in level["description"]
+    assert "dropped out" in level["guidance"][NS]
+
+
+def test_seeded_age_accepts_up_to_150():
+    for session_type in ("Youth_Voice", "General_Public_Voice"):
+        raw = _updated_config(session_type)[1]
+        assert _fields(raw)["age"]["max"] == 150
+        config = fx.parse_extraction_config(raw)
+        assert _one(config, "age", 130, raw="130") == ("≥ 60", "extracted", ("≥ 60",))
+        assert _one(config, "age", 151, raw="151")[1] == "unmapped"
+
+
+def test_seeded_parent_education_level_splits_degrees_and_child_grade_is_gone():
+    fields = _fields(_updated_config("Parent_Voice")[1])
+    assert "child_grade" not in fields
+    assert fields["parent_education_level"]["categories"] == [
+        "Pre-primary", "Primary (classes 1-5)", "Middle (classes 6-8)", "High school (classes 9-12)", "Undergraduate",
+        "Postgraduate", "Skill programs", "Others", "Prefer not to say", "Invalid response", "Unsure / don't know",
+        "Did not go to school"]
+    guidance = fields["parent_education_level"]["guidance"]
+    assert "diploma" in guidance["Skill programs"] and "doctoral" in guidance["Others"]
+
+
+def _v3_prompt(name):
+    sql = (SEED_CONFIG_FILE.parent / "seed_prompts.sql").read_text(encoding="utf-8")
+    blocks = re.findall(r"SELECT\n  p\.id,\n  3,\n(.*?)WHERE p\.name = '([^']+)'", sql, re.DOTALL)
+    found = [body for body, prompt in blocks if prompt == name]
+    assert len(found) == 1, name
+    return found[0].replace("''", "'")
+
+
+def test_the_v3_prompts_follow_the_decisions():
+    youth = _v3_prompt("Feedback Metadata Extraction - Youth")
+    assert "if they only say they dropped out, without the course or class, education_level is Not specified" in youth
+    assert "An answer about a college is valid" in youth and "college is Invalid response" not in youth
+    parent = _v3_prompt("Feedback Metadata Extraction - Parent")
+    assert "child_grade" not in parent and "Undergraduate/postgraduate" not in parent
+    assert "a master's degree is Postgraduate" in parent and "a polytechnic diploma or a vocational programme is Skill programs" in parent

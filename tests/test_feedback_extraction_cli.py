@@ -311,7 +311,8 @@ def test_show_config_prints_the_active_versions_for_every_persona_or_one(seeded,
              "provisional": f.get("provisional", False) is True, "multi": f.get("multi", False) is True,
              "versions": f.get("versions"), "applies_when": f.get("applies_when")}
             for f in entry["config"]["fields"]]
-        assert [f["name"] for f in entry["config"]["fields"]] == [f["name"] for f in seed["fields"]]
+        dropped = {"child_grade"} if entry["session_type"] == "Parent_Voice" else set()   # removed by product
+        assert [f["name"] for f in entry["config"]["fields"]] == [f["name"] for f in seed["fields"] if f["name"] not in dropped]
         assert "categories" not in json.dumps(entry["summary"])           # the summary carries no band lists
     code, out, _ = _call(capsys, ["show-config", "--session-type", "Parent_Voice"])
     assert [c["session_type"] for c in json.loads(out)] == ["Parent_Voice"]

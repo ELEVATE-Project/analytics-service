@@ -1922,7 +1922,7 @@ SELECT '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid, 2, TRUE, $cfg$
         "Invalid response": "a given answer that is gibberish or has nothing to do with the question"
       },
       "min": 0,
-      "max": 120,
+      "max": 150,
       "bands": [
         {
           "label": "< 12",
@@ -2144,12 +2144,29 @@ SELECT '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid, 2, TRUE, $cfg$
         "Others": "a valid activity or occupation that fits none of the above: volunteering, unpaid community work, social activities and other engagements",
         "Not specified": "the respondent says they do not want to share it (prefer not to say), or the answer is gibberish or irrelevant to the question (a skipped question or no answer is null; the engine stores it as Not specified)"
       },
-      "not_answered_label": "Not specified"
+      "not_answered_label": "Not specified",
+      "combines": {
+        "Studying and working": [
+          [
+            "Studying",
+            "Working"
+          ],
+          [
+            "Studying",
+            "Self-employed"
+          ],
+          [
+            "Studying",
+            "Working",
+            "Self-employed"
+          ]
+        ]
+      }
     },
     {
       "name": "education_level",
       "kind": "category",
-      "description": "The level of education the respondent is in, asked of those who study (Studying or Studying and working). A respondent who dropped out and names what they dropped out of gets the last COMPLETED level (a BA dropout completed grade 12: Grade 11 to 12); a bare 'I dropped out' without the course or class is null (N/A).",
+      "description": "The level of education the respondent is in, asked of those who study (Studying or Studying and working). A respondent who dropped out and names what they dropped out of gets the last COMPLETED level (a BA dropout completed grade 12: Grade 11 to 12); a respondent who only says they dropped out, without the course or class, is Not specified. A respondent who is Neither studying nor working and says nothing about dropping out is null (N/A).",
       "categories": [
         "Grade 6 to 10",
         "Grade 11 to 12",
@@ -2166,7 +2183,7 @@ SELECT '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid, 2, TRUE, $cfg$
         "Undergraduate studies": "all bachelor's degrees",
         "Postgraduate studies": "all master's degrees",
         "Others": "a valid course that is in none of these levels, such as a doctoral programme or a professional certificate course",
-        "Not specified": "the respondent says they do not want to share it (prefer not to say), or the answer does not make sense or is irrelevant (a skipped question or no answer is null; the engine stores it as Not specified)"
+        "Not specified": "the respondent says they do not want to share it (prefer not to say), the answer does not make sense or is irrelevant, or the respondent only says they dropped out without the course or class (a skipped question or no answer is null; the engine stores it as Not specified)"
       },
       "applies_when": {
         "field": "current_activity_status",
@@ -2234,12 +2251,63 @@ SELECT '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid, 2, TRUE, $cfg$
           "Postgraduate studies"
         ]
       },
-      "not_answered_label": "Not specified"
+      "not_answered_label": "Not specified",
+      "allowed_by": {
+        "field": "education_level",
+        "values": {
+          "Grade 11 to 12": [
+            "Science",
+            "Commerce",
+            "Arts/humanities",
+            "Skill programs",
+            "Others",
+            "Not specified"
+          ],
+          "Skill programs": [
+            "Electrical or Electronics",
+            "Mechanical or Manufacturing",
+            "Automobile or Transport",
+            "Civil or Construction",
+            "Computer or IT",
+            "Healthcare",
+            "Beauty",
+            "Hospitality",
+            "Others",
+            "Not specified"
+          ],
+          "Undergraduate studies": [
+            "Engineering & Technology",
+            "Pure & Applied Sciences",
+            "Medicine & Healthcare",
+            "Commerce, Business & Management",
+            "Arts, Humanities & Social Sciences",
+            "Law & Public Policy",
+            "Creative Arts, Design & Media",
+            "Hospitality & Aviation",
+            "Skill programs",
+            "Others",
+            "Not specified"
+          ],
+          "Postgraduate studies": [
+            "Engineering & Technology",
+            "Pure & Applied Sciences",
+            "Medicine & Healthcare",
+            "Commerce, Business & Management",
+            "Arts, Humanities & Social Sciences",
+            "Law & Public Policy",
+            "Creative Arts, Design & Media",
+            "Hospitality & Aviation",
+            "Skill programs",
+            "Others",
+            "Not specified"
+          ]
+        }
+      }
     },
     {
       "name": "institution_type",
       "kind": "category",
-      "description": "The type of school or institution the respondent studies in or studied in, as answered to the bot's institution question. An international school or a board, home schooling and open schooling are Others. If the answer is about a college (the question is about schools), it is Invalid response.",
+      "description": "The type of school or institution the respondent studies in or studied in, as answered to the bot's institution question. An international school or a board, home schooling and open schooling are Others. An answer about a college is valid and maps to its type (a government college is Government).",
       "categories": [
         "Government",
         "Private",
@@ -2255,7 +2323,7 @@ SELECT '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid, 2, TRUE, $cfg$
         "Others": "any institution beyond the listed ones: home schooling, international, open schooling",
         "Not sure": "the respondent says they are not sure of the institution type or do not know",
         "Prefer not to say": "the respondent explicitly says they do not want to share it (a skipped question or no answer is null, not this)",
-        "Invalid response": "a given answer that is gibberish or has nothing to do with the question, or an answer about a college (the question is about schools)",
+        "Invalid response": "a given answer that is gibberish or has nothing to do with the question",
         "Government-aided": "an aided school or institution (privately run, funded by the government)"
       }
     },
@@ -2433,7 +2501,7 @@ SELECT '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid, 2, TRUE, $cfg$
     "district": "district"
   }
 }
-$cfg$::jsonb, 'seed', 'Category update: current_activity_status (one value, Studying and working), education_level (undergraduate and postgraduate split), course_details (per-level streams) - one Not specified value for prefer not to say, invalid, not sure and not answered'
+$cfg$::jsonb, 'seed', 'Category update: current_activity_status (one value, Studying and working, a Studying + Working list is Studying and working), education_level (undergraduate and postgraduate split, a bare dropout is Not specified), course_details (per-level streams, checked against education_level), institution_type (a college answer maps to its type), age (largest valid age 150) - one Not specified value for prefer not to say, invalid, not sure and not answered'
 WHERE EXISTS (SELECT 1 FROM config WHERE id = '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid)
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid AND version = 2)
 ON CONFLICT (config_id, version) DO NOTHING;
@@ -3622,41 +3690,6 @@ SELECT '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid, 3, TRUE, $cfg$
       "not_answered_label": "Not specified"
     },
     {
-      "name": "child_grade",
-      "kind": "category",
-      "description": "The class the respondent's CHILD studies in, as a band. Only the older questionnaire asks it. A class given as a word ('fifth', '5th') is the number. A parent of several children gets every band that applies, once each. A child who dropped out gets the last COMPLETED level; a child who is not in school and has no further detail is Out of school.",
-      "categories": [
-        "Pre-primary",
-        "Primary (classes 1-5)",
-        "Middle (classes 6-8)",
-        "High school (classes 9-12)",
-        "Undergraduate/postgraduate",
-        "Skill programs",
-        "Others",
-        "Prefer not to say",
-        "Invalid response",
-        "Unsure / don't know",
-        "Out of school / not currently enrolled"
-      ],
-      "guidance": {
-        "Pre-primary": "nursery, LKG, UKG, kindergarten and other pre-primary education",
-        "Primary (classes 1-5)": "classes 1 to 5",
-        "Middle (classes 6-8)": "classes 6 to 8",
-        "High school (classes 9-12)": "classes 9 to 12",
-        "Undergraduate/postgraduate": "bachelor's and master's degrees",
-        "Skill programs": "ITI, polytechnic, vocational programmes",
-        "Others": "a valid education category that is none of these, such as home schooling, alternative education, doctoral programmes",
-        "Prefer not to say": "the respondent explicitly says they do not want to share it (a skipped question or no answer is null, not this)",
-        "Invalid response": "a given answer that is gibberish or has nothing to do with the question",
-        "Unsure / don't know": "the respondent says they are unsure of the grade or do not know",
-        "Out of school / not currently enrolled": "the respondent says the child dropped out or does not go to school, with no further detail"
-      },
-      "multi": true,
-      "versions": [
-        "V1"
-      ]
-    },
-    {
       "name": "parent_education",
       "kind": "category",
       "description": "Whether the RESPONDENT (the parent or guardian, not the child) went to school or college, as answered to the bot's question about their own education.",
@@ -3682,7 +3715,8 @@ SELECT '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid, 3, TRUE, $cfg$
         "Primary (classes 1-5)",
         "Middle (classes 6-8)",
         "High school (classes 9-12)",
-        "Undergraduate/postgraduate",
+        "Undergraduate",
+        "Postgraduate",
         "Skill programs",
         "Others",
         "Prefer not to say",
@@ -3695,9 +3729,10 @@ SELECT '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid, 3, TRUE, $cfg$
         "Primary (classes 1-5)": "classes 1 to 5",
         "Middle (classes 6-8)": "classes 6 to 8",
         "High school (classes 9-12)": "classes 9 to 12",
-        "Undergraduate/postgraduate": "bachelor's and master's degrees",
-        "Skill programs": "ITI, polytechnic, vocational programmes",
-        "Others": "a valid education category that is none of these, such as home schooling, alternative education, doctoral programmes",
+        "Undergraduate": "a bachelor's degree (BA, BCom, BSc, BE, B.Tech ...)",
+        "Postgraduate": "a master's degree (MA, MCom, MSc, MBA ...)",
+        "Skill programs": "ITI, polytechnic (a polytechnic diploma included), vocational programmes",
+        "Others": "a valid education category that is none of these, such as home schooling, alternative education, doctoral programmes (PhD), professional certificate courses",
         "Prefer not to say": "the respondent explicitly says they do not want to share it (a skipped question or no answer is null, not this)",
         "Invalid response": "a given answer that is gibberish or has nothing to do with the question",
         "Unsure / don't know": "the respondent says they are unsure of the grade or do not know",
@@ -3808,7 +3843,7 @@ SELECT '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid, 3, TRUE, $cfg$
     "district": "district"
   }
 }
-$cfg$::jsonb, 'seed', 'Category update: respondent_relationship (relatives and parent are Guardian), school_type (Government-aided) - one Not specified value for prefer not to say, invalid, not sure and not answered'
+$cfg$::jsonb, 'seed', 'Category update: respondent_relationship (relatives and parent are Guardian), school_type (Government-aided), parent_education_level (Undergraduate and Postgraduate split), child_grade removed - one Not specified value for prefer not to say, invalid, not sure and not answered'
 WHERE EXISTS (SELECT 1 FROM config WHERE id = '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid)
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid AND version = 3)
 ON CONFLICT (config_id, version) DO NOTHING;
@@ -4236,7 +4271,7 @@ SELECT '880879eb-a540-53ea-bb7e-074743fa7d87'::uuid, 2, TRUE, $cfg$
         "Invalid response": "a given answer that is gibberish or has nothing to do with the question"
       },
       "min": 0,
-      "max": 120,
+      "max": 150,
       "bands": [
         {
           "label": "< 12",
@@ -4528,7 +4563,7 @@ SELECT '880879eb-a540-53ea-bb7e-074743fa7d87'::uuid, 2, TRUE, $cfg$
     "district": "district"
   }
 }
-$cfg$::jsonb, 'seed', 'Category update: occupation (occupation status instead of sector) - one Not specified value for prefer not to say, invalid, not sure and not answered'
+$cfg$::jsonb, 'seed', 'Category update: occupation (occupation status instead of sector), age (largest valid age 150) - one Not specified value for prefer not to say, invalid, not sure and not answered'
 WHERE EXISTS (SELECT 1 FROM config WHERE id = '880879eb-a540-53ea-bb7e-074743fa7d87'::uuid)
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '880879eb-a540-53ea-bb7e-074743fa7d87'::uuid AND version = 2)
 ON CONFLICT (config_id, version) DO NOTHING;

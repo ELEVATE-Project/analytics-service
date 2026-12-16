@@ -160,6 +160,12 @@ class FieldSpec:
     not_answered_label: Optional[str] = None   # category fields only: one of its categories, written instead of 'Not answered'
     applies_if_answered: Tuple[str, ...] = ()  # applies_when.if_answered_in: values of the earlier field that make this field
                                                # apply only when the respondent answered it (no answer is then N/A, not Not answered)
+    combines: Optional[Dict[str, Tuple[FrozenSet[str], ...]]] = None
+                                      # single-value category fields only: category -> the sets of categories that stand for it
+                                      # when the model answers with a list (Studying + Working is Studying and working)
+    allowed_by: Optional[Tuple[str, Dict[str, Tuple[str, ...]]]] = None
+                                      # (earlier field, its value -> the categories of this field allowed with it): any other
+                                      # value of this field is unmapped (course_details per education_level)
 
     @property
     def no_answer_label(self) -> str:
@@ -218,7 +224,8 @@ _NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 _TOP_KEYS = {"schema_version", "persona", "session_type", "source_note", "fields", "pii", "llm", "prompt_name",
              "prompt_variables", "limits", "placeholders", "copy_to_submission"}
 _FIELD_KEYS = {"name", "kind", "description", "categories", "guidance", "provisional", "min", "max", "sensitive",
-               "store_raw", "multi", "aliases", "bands", "versions", "applies_when", "not_answered_label"}
+               "store_raw", "multi", "aliases", "bands", "versions", "applies_when", "not_answered_label", "combines",
+               "allowed_by"}
 _LLM_KEYS = {"model", "max_tokens", "timeout_seconds"}
 _PII_KEYS = {"types", "min_digit_run", "min_digit_run_short_groups", "url_tlds", "mask_before_call", "masking_prompt_name",
              "extraction_text"}
@@ -469,8 +476,8 @@ def _parse_applies_when(raw: Any, earlier: List[FieldSpec], where: str) -> Tuple
     """
     {"field": <an EARLIER field>, "in": [its values], "if_answered_in": [its values] (optional)}: the field is N/A unless
     that field holds one of the `in` values, or one of the `if_answered_in` values AND the respondent answered this field
-    (for example education_level of a respondent who is Neither studying nor working: N/A for a bare "I dropped out",
-    the last completed level for "BA dropout"). Returns (field, in values, if_answered_in values).
+    (for example education_level of a respondent who is Neither studying nor working: N/A when the respondent says
+    nothing about it, the last completed level for "BA dropout"). Returns (field, in values, if_answered_in values).
     """
     if not isinstance(raw, dict) or not {"field", "in"} <= set(raw) or set(raw) - {"field", "in", "if_answered_in"}:
         raise ExtractionConfigError(
@@ -490,6 +497,63 @@ def _parse_applies_when(raw: Any, earlier: List[FieldSpec], where: str) -> Tuple
             f"{where}.applies_when.if_answered_in must be a non-empty list of values of {referenced.name!r} "
             f"that are not in applies_when.in")
     return referenced.name, tuple(values), tuple(if_answered)
+
+
+def _parse_combines(raw: Any, categories: Tuple[str, ...], where: str) -> Dict[str, Tuple[FrozenSet[str], ...]]:
+    """
+    {"<category>": [[<category>, <category>, ...], ...]}: a single-value field answered with a LIST whose categories are
+    exactly one of these sets is stored as that category (["Studying", "Working"] is Studying and working).
+    """
+    if not isinstance(raw, dict) or len(raw) == 0:
+        raise ExtractionConfigError(f"{where}.combines must map a category to a non-empty list of category lists")
+    parsed: Dict[str, Tuple[FrozenSet[str], ...]] = {}
+    seen: set = set()
+    for label, sets in raw.items():
+        if label not in categories:
+            raise ExtractionConfigError(f"{where}.combines names a value that is not a category: {label!r}")
+        if not isinstance(sets, list) or len(sets) == 0:
+            raise ExtractionConfigError(f"{where}.combines[{label!r}] must be a non-empty list of category lists")
+        combos: List[FrozenSet[str]] = []
+        for parts in sets:
+            if (not isinstance(parts, list) or len(parts) < 2 or len(set(parts)) != len(parts)
+                    or any(p not in categories or p == label for p in parts)):
+                raise ExtractionConfigError(
+                    f"{where}.combines[{label!r}] must list at least two distinct other categories in each list")
+            combo = frozenset(parts)
+            if combo in seen:
+                raise ExtractionConfigError(f"{where}.combines lists the same combination twice")
+            seen.add(combo)
+            combos.append(combo)
+        parsed[label] = tuple(combos)
+    return parsed
+
+
+def _parse_allowed_by(raw: Any, earlier: List[FieldSpec], categories: Tuple[str, ...],
+                      where: str) -> Tuple[str, Dict[str, Tuple[str, ...]]]:
+    """
+    {"field": <an EARLIER field>, "values": {<its value>: [<categories of this field>], ...}}: when the earlier field holds
+    one of the listed values, only the listed categories of this field are valid (course_details per education_level);
+    any other is stored as unmapped. An earlier value that is not listed puts no limit on this field.
+    """
+    if not isinstance(raw, dict) or set(raw) != {"field", "values"}:
+        raise ExtractionConfigError(f'{where}.allowed_by must be {{"field": <name>, "values": {{<value>: [<categories>]}}}}')
+    referenced = next((f for f in earlier if f.name == raw["field"]), None)
+    if referenced is None:
+        raise ExtractionConfigError(f"{where}.allowed_by.field must name a field listed BEFORE this one")
+    values = raw["values"]
+    if not isinstance(values, dict) or len(values) == 0:
+        raise ExtractionConfigError(f"{where}.allowed_by.values must map values of {referenced.name!r} to lists")
+    parsed: Dict[str, Tuple[str, ...]] = {}
+    for value, allowed in values.items():
+        if value not in referenced.categories:
+            raise ExtractionConfigError(f"{where}.allowed_by.values names a value that is not a category of "
+                                        f"{referenced.name!r}: {value!r}")
+        if (not isinstance(allowed, list) or len(allowed) == 0 or len(set(allowed)) != len(allowed)
+                or any(c not in categories for c in allowed)):
+            raise ExtractionConfigError(
+                f"{where}.allowed_by.values[{value!r}] must be a non-empty list of distinct categories of this field")
+        parsed[value] = tuple(allowed)
+    return referenced.name, parsed
 
 
 def parse_extraction_config(raw: Any) -> ExtractionConfig:
@@ -639,9 +703,19 @@ def parse_extraction_config(raw: Any) -> ExtractionConfig:
                 raise ExtractionConfigError(f"{where}: only a category field has a not_answered_label")
             if not isinstance(not_answered_label, str) or not_answered_label not in categories:
                 raise ExtractionConfigError(f"{where}.not_answered_label must be one of the field's categories")
+        combines = None
+        if "combines" in item:
+            if kind != KIND_CATEGORY or multi:
+                raise ExtractionConfigError(f"{where}: only a single-value category field has combines")
+            combines = _parse_combines(item["combines"], categories, where)
+        allowed_by = None
+        if "allowed_by" in item:
+            if kind != KIND_CATEGORY:
+                raise ExtractionConfigError(f"{where}: only a category field has allowed_by")
+            allowed_by = _parse_allowed_by(item["allowed_by"], fields, categories, where)
         fields.append(FieldSpec(name, kind, item["description"].strip(), categories, guidance, provisional,
                                 min_value, max_value, sensitive, store_raw, multi, aliases, bands, versions,
-                                applies_when, not_answered_label, applies_if_answered))
+                                applies_when, not_answered_label, applies_if_answered, combines, allowed_by))
 
     pii_types: Tuple[str, ...] = PII_TYPES
     pii_descriptions: Dict[str, str] = {}
@@ -1149,6 +1223,14 @@ def _render_fields(config: ExtractionConfig) -> str:
                    else "choose exactly one allowed value")
             lines.append(f"{number}. {spec.name} ({how}): {spec.description}")
             lines.append("   Allowed values: " + "; ".join(spec.categories))
+            if spec.allowed_by is not None:
+                earlier, per_value = spec.allowed_by
+                lines.append(f"   Allowed values for each {earlier}: " + " | ".join(
+                    f"{value}: " + "; ".join(allowed) for value, allowed in per_value.items()))
+            if spec.combines is not None:
+                lines.append("   One value, never a list: " + "; ".join(
+                    f"{' + '.join(c for c in spec.categories if c in combo)} is {label}"
+                    for label, combos in spec.combines.items() for combo in combos))
         elif spec.kind == KIND_INTEGER and len(spec.bands) > 0:
             lines.append(
                 f"{number}. {spec.name} (the number the respondent states, decimals allowed, as a JSON number "
@@ -1316,8 +1398,29 @@ def complete_result(config: ExtractionConfig, version: Optional[str], asked: Ext
                 elif current.status == STATUS_NOT_PROVIDED:
                     # this value of the earlier field leads here only when the respondent answered this field
                     current = not_applicable_result(spec, f"Not asked: {earlier} leads to this question only when it is answered")
+        if spec.allowed_by is not None and current.status == STATUS_EXTRACTED:
+            current = _within_allowed(spec, current, results[spec.allowed_by[0]])
         results[spec.name] = current
     return replace(asked, fields=tuple(results[spec.name] for spec in config.fields))
+
+
+def _within_allowed(spec: FieldSpec, current: FieldResult, earlier: FieldResult) -> FieldResult:
+    """
+    `allowed_by`: a value that is not allowed with the earlier field's value (a course of another education level) is not
+    coerced: it becomes unmapped with the field's fallback label and the model's answer kept in raw_value (when the
+    field keeps raw words), so a person can look. An earlier value without a list puts no limit.
+    """
+    earlier_name, per_value = spec.allowed_by
+    lists = [per_value[label] for label in earlier.value_list if label in per_value]
+    if len(lists) == 0:
+        return current
+    allowed = {c for allowed_list in lists for c in allowed_list}
+    if all(label in allowed for label in current.value_list):
+        return current
+    label = fallback_label(spec)
+    raw = (current.raw_value if current.raw_value is not None else current.value) if spec.keeps_raw else None
+    return FieldResult(spec.name, label, raw, STATUS_UNMAPPED, current.confidence,
+                       f"Not a value listed for this {earlier_name}: {current.value}", (label,))
 
 
 def _strip_fences(text: str) -> str:
@@ -1473,8 +1576,9 @@ def _map_field_values(spec: FieldSpec, entry: Mapping[str, Any], limits: Limits,
         value = None
     else:
         integer_text = None
-        if spec.multi and isinstance(entry["value"], list):
-            # several categories as a JSON list; anything but strings is a malformed answer
+        if (spec.multi or spec.kind == KIND_CATEGORY) and isinstance(entry["value"], list):
+            # several categories as a JSON list; anything but strings is a malformed answer. A single-value category field
+            # given a list is judged in _map_single_list (it must not fail the whole session).
             if any(not isinstance(item, str) for item in entry["value"]) or len(entry["value"]) > MAX_MULTI_ITEMS:
                 raise ExtractionOutputError(f"{where} value must be a short list of strings")
             value = None
@@ -1525,6 +1629,8 @@ def _map_field_values(spec: FieldSpec, entry: Mapping[str, Any], limits: Limits,
 
     if spec.multi:
         return _map_multi(spec, multi_items, raw, confidence, limits, placeholders)
+    if multi_items is not None:
+        return _map_single_list(spec, multi_items, raw, confidence, limits, placeholders)
 
     if value is None:
         if raw is None:
@@ -1633,6 +1739,27 @@ def _map_multi(spec: FieldSpec, items: Optional[List[str]], raw: Optional[str], 
     return FieldResult(spec.name, MULTI_VALUE_SEPARATOR.join(ordered),
                        raw if raw is not None else MULTI_VALUE_SEPARATOR.join(items)[:limits.max_raw_chars],
                        STATUS_UNMAPPED if unmapped else STATUS_EXTRACTED, confidence, None, tuple(ordered))
+
+
+def _map_single_list(spec: FieldSpec, items: List[str], raw: Optional[str], confidence: Optional[float],
+                     limits: Limits, placeholders: FrozenSet[str] = DEFAULT_PLACEHOLDER_KEYS) -> FieldResult:
+    """
+    A single-value category field that the model answered with a LIST. The items are matched as for a multi field (see
+    `_map_multi`: aliases, labels that stand alone give way to a real category, an off-list item becomes Others and
+    unmapped). Then: one category left is that value; categories that are one of the field's `combines` sets are the
+    combined category (Studying + Working is Studying and working); anything else is unmapped with the model's words
+    kept, so a person can look. Never an error: the session and its paid call are kept.
+    """
+    matched = _map_multi(replace(spec, multi=True), items, raw, confidence, limits, placeholders)
+    if matched.status == STATUS_NOT_PROVIDED or len(matched.value_list) == 0:
+        return matched
+    labels = matched.value_list
+    if len(labels) == 1:
+        return replace(matched, value=labels[0])
+    combined = next((label for label, combos in (spec.combines or {}).items() if frozenset(labels) in combos), None)
+    if combined is not None:
+        return replace(matched, value=combined, value_list=(combined,))
+    return FieldResult(spec.name, None, matched.raw_value, STATUS_UNMAPPED, confidence)
 
 
 _DECIMAL_RE = re.compile(r"^-?\d{1,%d}(?:\.\d{1,4})?$" % MAX_BAND_NUMBER_DIGITS)
