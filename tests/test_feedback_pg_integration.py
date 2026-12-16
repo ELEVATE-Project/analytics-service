@@ -128,8 +128,8 @@ async def _add_config(conn, source, session_type, program_id=YOUTH["program_id"]
 
 
 # 4 personas (Youth, Parent, General Public, Educator): 4 Mitra configs + 3 Google Forms configs (no Educator form)
-# + 4 extraction configs, each with its version 1 (seed_config.sql)
-SEED_COUNTS = {"leader_category": 4, "programs": 4, "config": 11, "config_version": 12}
+# + 4 extraction configs, each with its version 1 (seed_config.sql), Parent's v2 and the 4 category-update extraction versions
+SEED_COUNTS = {"leader_category": 4, "programs": 4, "config": 11, "config_version": 16}
 
 
 def test_schema_applies_twice_and_seed_counts():

@@ -427,7 +427,7 @@ def _mutated(mutate):
     lambda d: d["fields"]["state"].pop("value"),
     lambda d: d["fields"].update(state="Karnataka"),                           # field not an object
     lambda d: d["fields"]["state"].update(value=5),                            # wrong types
-    lambda d: d["fields"]["state"].update(value=["Karnataka"]),
+    lambda d: d["fields"]["state"].update(value=[5]),                          # a list of non-strings
     lambda d: d["fields"]["state"].update(raw=7),
     lambda d: d["pii"].update(detected="yes"),
     lambda d: d["pii"].update(detected=None),

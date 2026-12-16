@@ -9,13 +9,13 @@ Each persona has its own extraction config (the DOTS metadata columns of its exp
 | `status` | `value` | When |
 |---|---|---|
 | `extracted` | a category / band label | the respondent answered and it maps (also `Prefer not to say`, `Others`, `Outside India` ...) |
-| `unmapped` | the category (`Unmapped`, `Invalid response`, `Unclear`) the model chose, or the field's fallback (`Unmapped` if the field has it, else `Others`, else `Invalid response`) | answered but needs a person's look; the respondent's words are in `raw_value` |
-| `not_provided` | `Not answered` | the question applies but there is no answer (skipped, or the session ended first) |
+| `unmapped` | the category (`Unmapped`, `Invalid response`, `Unclear`) the model chose, or the field's fallback (`Unmapped` if the field has it, else `Others`, else the field's `not_answered_label`, else `Invalid response`) | answered but needs a person's look; the respondent's words are in `raw_value` |
+| `not_provided` | `Not answered`, or the field's `not_answered_label` (`Not specified`) | the question applies but there is no answer (skipped, or the session ended first) |
 | `not_applicable` | `N/A` | the question does not exist in the session's questionnaire version (`versions`), or an earlier answer makes it moot (`applies_when`) |
 
 `value_list` always lists the individual labels (one for a single-value field); a **multi** field (`multi`) can hold several, written in the config's order joined by `, ` in `value` (for example `Studying, Working`) and listed in `value_list` (count categories with `value_list`). Labels use sentence case (`Prefer not to say`, `Invalid response`, `Others`, `Not sure`), proper nouns keep their capitals, money and age bands use symbols (`< 12`, `≥ 12 and < 16`, `≥ ₹83,000`). The engine's `Not answered` and `N/A` are never listed in a config's categories.
 
-Other config keys of a field: `aliases` (other spellings of a category, mapped by the code after the model answered: every spelling of Delhi, Orissa, Pondicherry ...), `bands` (a number stored as the label of the band that holds it; the number stays in `raw_value`), `versions` (the questionnaire versions that ask it; the others get `N/A` without asking the model), `applies_when` (`{"field": <an earlier field>, "in": [values]}`; any other answer there makes it `N/A`), `sensitive` (filled only when the respondent states it explicitly, `raw_value` not stored).
+Other config keys of a field: `aliases` (other spellings of a category, mapped by the code after the model answered: every spelling of Delhi, Orissa, Pondicherry ...), `bands` (a number stored as the label of the band that holds it; the number stays in `raw_value`), `versions` (the questionnaire versions that ask it; the others get `N/A` without asking the model), `applies_when` (`{"field": <an earlier field>, "in": [values], "if_answered_in": [values]}`; any other answer there makes it `N/A`; an `if_answered_in` value makes the field apply only when the respondent answered it, so no answer is `N/A` and not `Not answered`), `not_answered_label` (one of the field's own categories, written instead of `Not answered` for a skipped question and used as the fallback of a field without `Others`: the fields of the category update fold Prefer not to say, Invalid response, Not sure, Unclear and Not answered into one `Not specified`), `sensitive` (filled only when the respondent states it explicitly, `raw_value` not stored), `combines` (single-value category fields: `{category: [[category, category], ...]}`; a model answer given as a list of exactly one of these sets is stored as that category, for example Studying + Working is Studying and working; a list of one category is that category; any other list is `unmapped` with the words in `raw_value`, never a failed session), `allowed_by` (`{"field": <an earlier field>, "values": {<its value>: [categories of this field]}}`; with one of those earlier values, any other category of this field is stored `unmapped` with the fallback label and the model's answer in `raw_value`: `course_details` per `education_level`).
 
 Configs: `prompt_name` in each config names the persona's prompt exactly:
 
@@ -33,7 +33,7 @@ Configs: `prompt_name` in each config names the persona's prompt exactly:
 - **`state`**: the 28 states and 8 union territories (`Delhi` is the one name; New Delhi, NCT, NCT of Delhi, Delhi NCR, Delhi/NCR and NCR are aliases), plus `Prefer not to say`, `Unmapped` (a direction, a region, a city, or a district name used in several states with no state given), `Invalid response`, `Outside India`. `Delhi/NCR` or `NCR` is decided with the place named: Noida, Greater Noida and Ghaziabad give Uttar Pradesh, Gurugram and Faridabad give Haryana, a Delhi place (or none) gives Delhi. When the respondent names no state but names a district or a city that belongs to exactly one state, the state is derived and the justification says so. A place outside India is `Outside India` for the state AND the district. Both are copied to `submissions.state` / `district` when valid (config `copy_to_submission`; special answers leave NULL, a district needs a valid state), see `docs/feedback-extraction-and-dots-queries.md` section 3.
 - **`district`**: free text (the commonly used official spelling) or one of the special answers `Prefer not to say`, `Unmapped`, `Invalid response`, `Outside India`. No district reference list yet (a list such as LGD would let the code validate it and resolve names that exist in several states).
 - **`gender`** (Youth, General Public, Educator; `child_gender` for Parent, multi): `Male`, `Female`, `Others`, `Prefer not to say`, `Invalid response`, `Unsure / don't know`.
-- **`age`** (Youth, General Public): a number (decimals such as 15.5 are valid) stored as a band label; the stated number is `raw_value`. Special answers `Prefer not to say`, `Unclear`, `Invalid response`; a number outside 0 to 120 is `Invalid response`. Rows of respondents below 12 (and, for Youth, above 25) are recorded like any other; excluding them from a dashboard or a DOTS export is the job of the export query.
+- **`age`** (Youth, General Public): a number (decimals such as 15.5 are valid) stored as a band label; the stated number is `raw_value`. Special answers `Prefer not to say`, `Unclear`, `Invalid response`; a number outside 0 to 150 is `Invalid response` (150 is the largest valid age, the same as the bot). Rows of respondents below 12 are recorded like any other; excluding them from a dashboard or a DOTS export is the job of the export query. Youth respondents above 25 are kept and sent for analysis.
 - **Flagged sessions** (`pii_detected` TRUE) keep everything that was extracted. The extraction reads the ORIGINAL text, so `raw_value` and `justification` hold the respondent's own words: they are INTERNAL ONLY (never export them). What may be shared is `value` / `value_list` and the masked copy in `meta_data.extraction.masking`.
 - **No answer**: `NA`, `idk`, `don't know`, `skip`, `none`, `nothing` are `Not answered` (the model returns null; if it copies the word into `value`, the code maps it to `Not answered` too).
 
@@ -45,10 +45,10 @@ Configs: `prompt_name` in each config names the persona's prompt exactly:
 | `age` | integer | < 12; ≥ 12 and < 16; ≥ 16 and < 22; ≥ 22 and < 26; ≥ 26 and < 30; ≥ 30 and < 35; ≥ 35 and < 40; ≥ 40 and < 45; ≥ 45 and < 50; ≥ 50 and < 55; ≥ 55 and < 60; ≥ 60 | special: Prefer not to say; Unclear; Invalid response |  |
 | `state` | category | the 36 states and union territories | special: Prefer not to say; Unmapped; Invalid response; Outside India |  |
 | `district` | free_text | free text | special: Prefer not to say; Unmapped; Invalid response; Outside India |  |
-| `current_activity_status` | category | Studying; Working; Self-employed; Looking for work/unemployed; Not currently studying; Others; Prefer not to say; Invalid response | multi |
-| `education_level` | category | Grade 6 to 10; Grade 11 to 12; Skill programs; Pursuing undergraduate and postgraduate; Others; Prefer not to say; Invalid response | N/A unless current_activity_status is Studying |
-| `course_details` | category | Science; Commerce; Electrical or electronics; Mechanical or manufacturing; Automobile or transport; Civil or construction; Computer or IT; Health; Beauty; Hospitality; Arts (BA or MA); Science (B.Sc or M.Sc); Commerce (B.Com or M.Com); Technology (B.Tech or M.Tech); Business administration (BBA or MBA); Computer applications (BCA or MCA); Medicine (MBBS or MD); Law (LLB or LLM); Others; Prefer not to say; Invalid response | N/A unless education_level is Grade 11 to 12 or Skill programs or Pursuing undergraduate and postgraduate |
-| `institution_type` | category | Government; Private; Government-aided; Others; Not sure; Prefer not to say; Invalid response |  |
+| `current_activity_status` | category | Studying; Working; Self-employed; Looking for work/unemployed; Neither studying nor working; Studying and working; Others; Not specified | one value (a student who works or runs a business is Studying and working; a model list Studying + Working or Studying + Self-employed is stored as Studying and working); Not specified (also a skipped question: `not_answered_label`) |
+| `education_level` | category | Grade 6 to 10; Grade 11 to 12; Skill programs; Undergraduate studies; Postgraduate studies; Others; Not specified | N/A unless current_activity_status is Studying or Studying and working, or Neither studying nor working with an answer about education: a named dropout ("BA dropout") is the last completed level, Grade 11 to 12; a bare "I dropped out" is Not specified; nothing said about education is N/A; Not specified (also a skipped question: `not_answered_label`) |
+| `course_details` | category | per education_level: Grade 11 to 12: Science; Commerce; Arts/humanities; Skill programs; Others. Skill programs: Electrical or Electronics; Mechanical or Manufacturing; Automobile or Transport; Civil or Construction; Computer or IT; Healthcare; Beauty; Hospitality; Others. Undergraduate studies and Postgraduate studies: Engineering & Technology; Pure & Applied Sciences; Medicine & Healthcare; Commerce, Business & Management; Arts, Humanities & Social Sciences; Law & Public Policy; Creative Arts, Design & Media; Hospitality & Aviation; Skill programs; Others. Every level: Not specified | checked against education_level (`allowed_by`): a course of another level is `unmapped`; N/A unless education_level is Grade 11 to 12, Skill programs, Undergraduate studies or Postgraduate studies; Not specified (also a skipped question: `not_answered_label`) |
+| `institution_type` | category | Government; Private; Government-aided; Others; Not sure; Prefer not to say; Invalid response | a college answer is valid and maps to its type (a government college is Government) |
 | `monthly_household_income` | category | Zero income / no income; < ₹25,000; ≥ ₹25,000 and < ₹66,000; ≥ ₹66,000 and < ₹83,000; ≥ ₹83,000; Don't know; Prefer not to say; Invalid response; Unclear | every version: V1 asked the income per year, so a yearly answer is divided by 12 before the band is picked |
 | `disability` | category | Yes; No; Prefer not to say; Invalid response | sensitive |
 | `disability_type` | category | Physical disability; Intellectual disability; Others; Prefer not to say; Invalid response | sensitive; multi; N/A unless disability is Yes |
@@ -61,9 +61,9 @@ Configs: `prompt_name` in each config names the persona's prompt exactly:
 | `age` | integer | < 12; ≥ 12 and < 26; ≥ 26 and < 36; ≥ 36 and < 46; ≥ 46 and < 60; ≥ 60 | special: Prefer not to say; Unclear; Invalid response |  |
 | `state` | category | the 36 states and union territories | special: Prefer not to say; Unmapped; Invalid response; Outside India |  |
 | `district` | free_text | free text | special: Prefer not to say; Unmapped; Invalid response; Outside India |  |
-| `occupation` | category | Education; Health; Government and public services; IT and services; Manufacturing; Agriculture; Retail and trade; NGO or social sector; Others; Not currently working; Homemaker; Student; Prefer not to say; Unclear; Invalid response |  |
+| `occupation` | category | Working; Self-employed; Homemaker; Not currently working; Not specified | the occupation status (not the sector); studying is Not currently working; Not specified (also a skipped question: `not_answered_label`) |
 
-## Parent (`Parent_Voice`, DOTS: 10 columns; `child_*`, `disability*`, `school_type` are about the CHILD, `parent_*` about the respondent)
+## Parent (`Parent_Voice`, DOTS: 9 columns; `child_grade` was removed with the Children by Class/Grade metric; `child_*`, `disability*`, `school_type` are about the CHILD, `parent_*` about the respondent)
 
 | Field | Kind | Categories / bands | Flags |
 |---|---|---|---|
@@ -72,11 +72,10 @@ Configs: `prompt_name` in each config names the persona's prompt exactly:
 | `child_gender` | category | Male; Female; Others; Prefer not to say; Invalid response; Unsure / don't know | multi |
 | `disability` | category | Yes; No; Prefer not to say; Invalid response | sensitive |
 | `disability_type` | category | Physical disability; Intellectual disability; Others; Prefer not to say; Invalid response | sensitive; multi; N/A unless disability is Yes |
-| `respondent_relationship` | category | Mother; Father; Guardian; Other relative; Unmapped; Prefer not to say; Invalid response |  |
-| `school_type` | category | Government; Private; Others; Not sure; Prefer not to say; Invalid response |  |
-| `child_grade` | category | Pre-primary; Primary (classes 1-5); Middle (classes 6-8); High school (classes 9-12); Undergraduate/postgraduate; Skill programs; Others; Prefer not to say; Invalid response; Unsure / don't know; Out of school / not currently enrolled | multi; only V1 |
+| `respondent_relationship` | category | Mother; Father; Guardian; Not specified | any other relative or a bare 'parent' is Guardian; Not specified (also a skipped question: `not_answered_label`) |
+| `school_type` | category | Government; Private; Government-aided; Others; Not specified | multi (children in different kinds of school); a board or an international school is Others; a college answer maps to its type; Not specified (also a skipped question: `not_answered_label`) |
 | `parent_education` | category | Yes; No; Prefer not to say; Invalid response |  |
-| `parent_education_level` | category | Pre-primary; Primary (classes 1-5); Middle (classes 6-8); High school (classes 9-12); Undergraduate/postgraduate; Skill programs; Others; Prefer not to say; Invalid response; Unsure / don't know; Did not go to school |  |
+| `parent_education_level` | category | Pre-primary; Primary (classes 1-5); Middle (classes 6-8); High school (classes 9-12); Undergraduate; Postgraduate; Skill programs; Others; Prefer not to say; Invalid response; Unsure / don't know; Did not go to school | the highest level COMPLETED; a polytechnic diploma is Skill programs; a PhD is Others |
 
 ## Educator (`Educator_Voice`, DOTS: 5 columns)
 
@@ -85,8 +84,8 @@ Configs: `prompt_name` in each config names the persona's prompt exactly:
 | `state` | category | the 36 states and union territories | special: Prefer not to say; Unmapped; Invalid response; Outside India |  |
 | `district` | free_text | free text | special: Prefer not to say; Unmapped; Invalid response; Outside India |  |
 | `gender` | category | Male; Female; Others; Prefer not to say; Invalid response; Unsure / don't know |  |
-| `institution_type` | category | Government; Private; Others; Not sure; Prefer not to say; Invalid response |  |
-| `teaching_level` | category | Pre-primary; Primary (classes 1-5); Middle (classes 6-8); High school (classes 9-12); Undergraduate; Postgraduate; Others; Prefer not to say; Invalid response | multi |
+| `institution_type` | category | Government; Private; Government-aided; Others; Not specified | Not specified (also a skipped question: `not_answered_label`) |
+| `teaching_level` | category | Pre-primary; Primary (classes 1-5); Middle (classes 6-8); High school (classes 9-12); Undergraduate; Postgraduate; Skill programs; Others; Prefer not to say; Invalid response | multi; College in the dashboard is Undergraduate + Postgraduate only; doctoral programmes and tuitions are Others |
 
 ## Changing a band or a field (or a prompt) without a deploy
 
@@ -124,6 +123,19 @@ COMMIT;
 **To point a persona at a different prompt**, add a new prompt row (`INSERT INTO prompts (name, analysis_type) VALUES ('<name>', 'feedback_metadata_extraction')` plus its version 1) and put the exact name in a new config version's `prompt_name`. A `prompt_name` that does not resolve fails loudly; there is no silent fallback to any other prompt.
 
 After a band or prompt change, re-run the affected sessions (one real LLM call each): `python tools/run_feedback_extraction.py run --session-type Youth_Voice --tenant-code <tenant>` without `--only-unprocessed`. Try one or two first with `--limit 2`.
+
+### Reprocessing stored sessions with the latest config
+
+`migrate-scripts/reprocess_feedback_extraction.py` re-extracts stored sessions with the ACTIVE (latest) extraction config and prompt of each persona, using `tools/run_feedback_extraction.py` (called as a subprocess, one `run` per persona, every session: never `--only-unprocessed`, so sessions that were already extracted are extracted again and their rows overwritten). The personas are the ones given with `--session-type` (also `--session_type` or `--persona`; repeatable), or by default every persona that has an active extraction config. Before anything runs it checks that each persona has an active config and that the prompt the config names has an active version, and the report lists the config version and prompt version each persona will use. If one persona fails the check, nothing runs (exit code 2).
+
+```bash
+python migrate-scripts/reprocess_feedback_extraction.py --tenant-code mitra                                  # preflight only: no LLM call
+python migrate-scripts/reprocess_feedback_extraction.py --tenant-code mitra --apply --limit 20 --dry-run     # a sample, nothing written
+python migrate-scripts/reprocess_feedback_extraction.py --tenant-code mitra --apply --retry-failed           # everything
+python migrate-scripts/reprocess_feedback_extraction.py --tenant-code mitra --apply --session-type Youth_Voice    # one persona
+```
+
+`--retry-failed` first sends every `failed` feedback session of the selected personas to `POST /v1/retry-step`, one session at a time, so its workflow status is set again by the normal path (the tool writes the extracted values but never changes a session's status; `--api-url`, `AUTH_TOKEN`); it is skipped with `--dry-run`. `--limit`, `--concurrency` and `--model` are passed to the tool. The report (the tool's aggregates only, no respondent text) is printed and written to `logs/reprocess_feedback_extraction_<UTC time>.json`; the exit code is 1 when a run, a session or a retry failed.
 
 ## How an existing database picks this up
 

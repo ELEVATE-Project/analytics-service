@@ -27,7 +27,7 @@ pytestmark = pytest.mark.skipif(
 BLOCKS = seed_config_blocks()
 YOUTH = PERSONAS["Youth"]
 PARENT = PERSONAS["Parent"]
-COUNTS = {"leader_category": 4, "programs": 4, "config": 11, "config_version": 12}
+COUNTS = {"leader_category": 4, "programs": 4, "config": 11, "config_version": 16}   # 11 v1 + Parent v2 + 4 category-update versions
 
 
 def _run(body, tenant=True):
@@ -77,7 +77,7 @@ def test_the_seed_writes_4_categories_4_programs_11_configs_and_11_active_versio
         await seed_config(conn)
         assert await _counts(conn) == COUNTS
         rows = await conn.fetch("SELECT config_id::text, version, is_active, created_by FROM config_version")
-        assert {(r["version"], r["is_active"], r["created_by"]) for r in rows} == {(1, True, "seed"), (1, False, "seed"), (2, True, "seed")}
+        assert {(r["version"], r["is_active"], r["created_by"]) for r in rows} == {(1, True, "seed"), (1, False, "seed"), (2, True, "seed"), (2, False, "seed"), (3, True, "seed")}
         assert len({r["config_id"] for r in rows}) == 11
         assert await conn.fetchval("SELECT count(*) FROM tenant") == 1                 # the tenant was there: not duplicated
     _run(body)
@@ -103,7 +103,7 @@ def test_every_row_equals_the_block_it_was_written_from_ids_names_flags_and_json
             version = await conn.fetchrow(
                 "SELECT version, is_active, created_by, change_note, config = $2::jsonb AS same FROM config_version "
                 "WHERE config_id = $1::uuid AND version = 1", block["id"], json.dumps(block["config"]))
-            expected_active = block["id"] != "973cd290-fbe9-5e02-9eba-861804e5f91d"
+            expected_active = block["config_type"] != "feedback_extraction"   # every extraction config has a later version
             assert (version["version"], version["is_active"], version["created_by"], version["change_note"]) == (
                 1, expected_active, "seed", block["change_note"])
             assert version["same"] is True                                             # jsonb equality inside Postgres
@@ -190,13 +190,14 @@ def test_a_user_edit_a_new_active_version_with_version_1_kept_inactive_is_never_
         edited["fields"] = edited["fields"][:3]
         await conn.execute("UPDATE config_version SET is_active = FALSE WHERE config_id = $1::uuid", cid)
         await conn.execute("INSERT INTO config_version (config_id, version, is_active, config, created_by, change_note) "
-                           "VALUES ($1::uuid, 2, TRUE, $2::jsonb, 'ops', 'fewer fields')", cid, json.dumps(edited))
+                           "SELECT $1::uuid, max(version) + 1, TRUE, $2::jsonb, 'ops', 'fewer fields' "
+                           "FROM config_version WHERE config_id = $1::uuid", cid, json.dumps(edited))
         before = await _snapshot(conn)
         await seed_config(conn)
         await seed_config(conn)
         assert await _snapshot(conn) == before
         versions = await _versions(conn, cid)
-        assert [(v[0], v[1]) for v in versions] == [(1, False), (2, True)] and versions[1][2] == edited
+        assert [(v[0], v[1]) for v in versions] == [(1, False), (2, False), (3, True)] and versions[2][2] == edited
     _run(body)
 
 
@@ -281,8 +282,8 @@ def test_the_documented_recipe_writes_a_new_active_version_and_the_seed_keeps_it
                 "FROM config_version WHERE config_id = $1::uuid", cid, json.dumps(new))
         await seed_config(conn)
         versions = await _versions(conn, cid)
-        assert [(v[0], v[1], v[3]) for v in versions] == [(1, False, "seed"), (2, True, "ops")]
-        assert versions[1][2] == new
+        assert [(v[0], v[1], v[3]) for v in versions] == [(1, False, "seed"), (2, False, "seed"), (3, True, "ops")]
+        assert versions[2][2] == new
         assert await conn.fetchval("SELECT count(*) FROM config_version WHERE is_active") == 11     # one active per config
         assert await conn.fetchval(
             "SELECT count(*) FROM (SELECT config_id FROM config_version WHERE is_active GROUP BY 1 HAVING count(*) > 1) t") == 0

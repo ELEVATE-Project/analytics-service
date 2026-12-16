@@ -208,7 +208,8 @@ def test_a_config_version_activated_while_the_call_ran_makes_the_write_stale_and
         await conn.execute("UPDATE config_version SET is_active = FALSE WHERE config_id = $1::uuid", cid)
         await conn.execute(
             "INSERT INTO config_version (config_id, version, is_active, config, created_by, change_note) "
-            "SELECT config_id, 2, TRUE, config, 'ops', 'next' FROM config_version WHERE config_id = $1::uuid AND version = 1", cid)
+            "SELECT config_id, (SELECT max(version) + 1 FROM config_version WHERE config_id = $1::uuid), TRUE, config, 'ops', 'next' FROM config_version "
+            "WHERE config_id = $1::uuid AND version = (SELECT max(version) FROM config_version WHERE config_id = $1::uuid)", cid)
         async with pool.acquire() as c:
             with pytest.raises(StaleExtractionError, match="config in force changed"):
                 await save_extraction(

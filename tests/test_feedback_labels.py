@@ -252,9 +252,14 @@ def test_an_empty_list_and_null_are_no_answer_and_a_list_of_non_strings_is_a_bad
         _parse(config, {"status": {"a": 1}})
 
 
-def test_a_list_for_a_single_value_field_is_still_refused():
-    with pytest.raises(fx.ExtractionOutputError, match="must be a string or null"):
-        _parse(_config(GENDER), {"gender": ["Male", "Female"]})
+def test_a_list_for_a_single_value_field_does_not_fail_the_session():
+    # one category in the list is that category; several that are no `combines` set are unmapped with the words kept
+    one = _parse(_config(GENDER), {"gender": ["Male"]})["gender"]
+    assert (one.value, one.status) == ("Male", "extracted")
+    two = _parse(_config(GENDER), {"gender": ["Male", "Female"]})["gender"]
+    assert (two.value, two.status) == (OTH, "unmapped")
+    with pytest.raises(fx.ExtractionOutputError, match="short list of strings"):
+        _parse(_config(GENDER), {"gender": ["Male", 5]})
 
 
 def test_the_validator_refuses_multi_on_other_kinds_and_a_comma_in_a_multi_label():

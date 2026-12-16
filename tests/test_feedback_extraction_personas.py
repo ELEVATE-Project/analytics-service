@@ -67,7 +67,7 @@ def _seeded_prompt(sql, name):
     block = blocks[-1].split("ON CONFLICT (prompt_id, version) DO NOTHING;")[0]
     strings = re.findall(r"E'((?:[^']|'')*)'", block)
     assert len(strings) == 2, "a persona prompt has exactly a system and a user text"
-    assert re.search(r"\b[12],\s*E'", block) and "TRUE," in block
+    assert re.search(r"\b[123],\s*E'", block) and "TRUE," in block
     return head.group(1), _unescape(strings[0]), _unescape(strings[1])
 
 
@@ -325,17 +325,24 @@ def test_persona_prompt_renders_with_the_engine_and_lists_every_field(sql, perso
 
 def test_persona_prompts_are_specific_to_their_persona(sql):
     prompts = {p: _seeded_prompt(sql, PERSONA_PROMPT_NAMES[p])[1] for p in PERSONA_NAMES}
-    # Youth: a period conversion for income, several statuses, a dropout rule
+    # Youth: a period conversion for income, one status (Studying and working), the per-level course lists
     assert "divide it by 12" in prompts["Youth"] and "yearly (annual) income" in prompts["Youth"]
-    assert "Not currently studying" in prompts["Youth"] and "both Studying and Working" in prompts["Youth"]
+    assert "Neither studying nor working" in prompts["Youth"] and "is Studying and working" in prompts["Youth"]
+    assert "exactly ONE value" in prompts["Youth"] and "Undergraduate studies" in prompts["Youth"]
     assert "disability_type: the kinds they name" in prompts["Youth"]
-    # General Public: sector of work
-    assert "sector" in prompts["General Public"] and "Others" in prompts["General Public"] and "Unclear" in prompts["General Public"]
+    # General Public: occupation status (not the sector)
+    assert "occupation STATUS" in prompts["General Public"] and "Homemaker" in prompts["General Public"]
+    assert "Not currently working" in prompts["General Public"]
     # Parent: child vs parent, several children
-    assert "CHILD" in prompts["Parent"] and "parent_education" in prompts["Parent"] and "Other relative" in prompts["Parent"]
+    assert "CHILD" in prompts["Parent"] and "parent_education" in prompts["Parent"] and "any other family relation" in prompts["Parent"]
+    assert "Government-aided" in prompts["Parent"]
     assert "every gender that applies" in prompts["Parent"]
     # Educator: the levels and several of them
     assert "High school (classes 9-12)" in prompts["Educator"] and "every band that applies" in prompts["Educator"]
+    assert "Government-aided" in prompts["Educator"]
+    # every persona prompt maps refusals, invalid answers and no answer to the one Not specified value of its updated fields
+    for text in prompts.values():
+        assert "MUST return \"Not specified\"" in text
     # every persona prompt tells the model how a multi-value answer is written
     for text in prompts.values():
         assert 'a field marked "one or more", a JSON list' in text

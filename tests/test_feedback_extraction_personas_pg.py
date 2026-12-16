@@ -84,19 +84,23 @@ def test_seed_writes_one_active_config_and_one_prompt_per_persona_and_every_prom
     async def body(conn, pool):
         for persona, p in PERSONAS.items():
             versions = await _versions(conn, p["session_type"])
-            expected_versions = [(1, False), (2, True)] if p["session_type"] == "Parent_Voice" else [(1, True)]
+            # every extraction config got a category-update version (Parent after its v2)
+            expected_versions = [(1, False), (2, False), (3, True)] if p["session_type"] == "Parent_Voice" else [(1, False), (2, True)]
             assert [(v["version"], v["is_active"]) for v in versions] == expected_versions
             assert versions[0]["config"] == extraction_config_v1(persona)
             config = fx.parse_extraction_config(versions[-1]["config"])
             resolved = await load_prompt_for_config(conn, config)       # no fallback: the exact name must resolve
-            assert resolved["name"] == PERSONA_PROMPT_NAMES[persona] and resolved["version"] == 2
+            assert resolved["name"] == PERSONA_PROMPT_NAMES[persona] and resolved["version"] == 3
             assert "{{fields}}" in resolved["system_prompt"] and "{{conversation}}" in resolved["user_prompt"]
             assert persona in resolved["system_prompt"].split("\n")[0]
         rows = await conn.fetch("SELECT name, analysis_type FROM prompts WHERE analysis_type = 'feedback_metadata_extraction'")
         assert {r["name"] for r in rows} == {PROMPT_NAME, *PERSONA_PROMPT_NAMES.values()}
         assert await conn.fetchval(
             "SELECT count(*) FROM prompt_version pv JOIN prompts p ON p.id = pv.prompt_id "
-            "WHERE p.analysis_type = 'feedback_metadata_extraction' AND pv.is_active AND pv.version = 2") == 5
+            "WHERE p.analysis_type = 'feedback_metadata_extraction' AND pv.is_active AND pv.version = 3") == 4   # persona prompts
+        assert await conn.fetchval(
+            "SELECT count(*) FROM prompt_version pv JOIN prompts p ON p.id = pv.prompt_id "
+            "WHERE p.name = $1 AND pv.is_active AND pv.version = 2", PROMPT_NAME) == 1                            # the generic one
     _run(body)
 
 
@@ -115,10 +119,10 @@ def test_reseeding_never_overwrites_an_edited_persona_prompt_or_an_edited_config
         text = await conn.fetchval(
             "SELECT system_prompt FROM prompt_version WHERE prompt_id = (SELECT id FROM prompts WHERE name = $1) AND version = 1", name)
         assert text == "EDITED {{fields}}"
-        assert await conn.fetchval("SELECT count(*) FROM prompt_version WHERE prompt_id = (SELECT id FROM prompts WHERE name = $1)", name) == 2
+        assert await conn.fetchval("SELECT count(*) FROM prompt_version WHERE prompt_id = (SELECT id FROM prompts WHERE name = $1)", name) == 3
         versions = await _versions(conn, "Youth_Voice")
-        assert [(v["version"], v["is_active"]) for v in versions] == [(1, False), (2, True)]
-        assert versions[1]["config"] == edited
+        assert [(v["version"], v["is_active"]) for v in versions] == [(1, False), (2, False), (3, True)]
+        assert versions[2]["config"] == edited
         # the other personas' prompts are untouched by the edit
         assert await conn.fetchval(
             "SELECT count(*) FROM prompt_version WHERE system_prompt LIKE 'EDITED%'") == 1
@@ -176,7 +180,10 @@ def _with_masking(extraction_fake):
 def test_each_persona_extracts_with_its_own_prompt_and_stores_every_dots_field_and_the_integer_as_a_decimal_string():
     async def body(conn, pool):
         for persona, p in PERSONAS.items():
-            config = fx.parse_extraction_config(extraction_config_v1(persona))
+            # the ACTIVE config of the persona (the category-update version), as seeded into this database
+            config = fx.parse_extraction_config(await conn.fetchval(
+                "SELECT cv.config FROM config_version cv JOIN config c ON c.id = cv.config_id "
+                "WHERE c.config_type = 'feedback_extraction' AND c.session_type = $1 AND cv.is_active", p["session_type"]))
             # the sessions of this test are stamped V1: the model is asked (and answers) only the fields V1 asks
             values = {f.name: {"value": None, "raw": None} for f in config.fields_for("V1")}
             if "age" in values:
