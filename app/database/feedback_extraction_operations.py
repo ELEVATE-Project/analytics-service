@@ -53,11 +53,11 @@ from app.services.feedback_extraction_constants import (
     STAGE_PII_MASKING,
 )
 from app.services.feedback_pii_masking import MaskingStep, masking_meta
-from app.services.llm import split_llm_usage
+from app.services.llm import LlmProviderError, default_model, split_llm_usage
 
 logger = logging.getLogger("analytics_service.feedback_extraction")
 
-# openrouter_chat_completion(prompt, *, model, max_tokens, timeout) -> (text, usage)
+# llm_chat_completion(prompt, *, model, max_tokens, timeout) -> (text, usage)
 LlmFunction = Callable[..., Tuple[str, Dict[str, Any]]]
 
 
@@ -99,11 +99,18 @@ _HTTP_STATUS_RE = re.compile(r"^[^:]{0,100}?\bHTTP (\d{3})\b")
 
 def sanitize_llm_error(exc: BaseException) -> LlmCallError:
     """`LLM call failed (<ExceptionClass>[, HTTP <code>])`: nothing else of the original error survives."""
-    detail = type(exc).__name__
-    match = _HTTP_STATUS_RE.match(str(exc))
-    if match is not None:
-        detail += f", HTTP {match.group(1)}"
-    return LlmCallError(f"LLM call failed ({detail})", int(match.group(1)) if match is not None else None)
+    # A provider error is reported under its base class, as before the provider seam existed: the stored text
+    # (llm_logs.error_message, the Temporal failure) then reads the same whichever provider answered.
+    detail = "RuntimeError" if isinstance(exc, LlmProviderError) else type(exc).__name__
+    # A provider error carries its HTTP status (LlmProviderError.status); an error without one (a test double, an
+    # older provider) is read from the message prefix.
+    status = exc.status if isinstance(exc, LlmProviderError) else None
+    if isinstance(status, bool) or not isinstance(status, int) or not 100 <= status <= 599:
+        match = _HTTP_STATUS_RE.match(str(exc))
+        status = int(match.group(1)) if match is not None else None
+    if status is not None:
+        detail += f", HTTP {status}"
+    return LlmCallError(f"LLM call failed ({detail})", status)
 
 
 def rows_fingerprint(rows) -> str:
@@ -510,7 +517,7 @@ def resolve_llm_settings(config: ExtractionConfig, overrides: Mapping[str, Any])
         configured = config.llm.get(config_key)
         return configured if configured is not None else default
 
-    model = pick("llm_model", "model", settings.OPENROUTER_MODEL)
+    model = pick("llm_model", "model", default_model())
     max_tokens = pick("max_tokens", "max_tokens", settings.LLM_MAX_TOKENS)
     timeout = pick("llm_timeout_seconds", "timeout_seconds", settings.LLM_TIMEOUT_SECONDS)
     if not isinstance(model, str) or len(model.strip()) == 0:
@@ -694,8 +701,8 @@ async def extract_submission(
     call that was not usable is kept, cut, in its failed llm log.
     """
     if llm_function is None:
-        from app.services.llm import openrouter_chat_completion
-        llm_function = openrouter_chat_completion
+        from app.services.llm import llm_chat_completion
+        llm_function = llm_chat_completion
     overrides = llm_overrides if llm_overrides is not None else {}
     started = _monotonic()   # the activity budget runs from here: the preparation below is part of it
     tracker = StageTracker(submission_id, on_stage, asyncio.get_running_loop())

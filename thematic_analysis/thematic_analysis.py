@@ -203,7 +203,7 @@ async def save_mappings_to_db(conn: asyncpg.Connection, mapped_themes_data: dict
 # LLM NAMING & DEFINITION GENERATION
 # =========================================================================
 
-from app.services.llm import openrouter_chat_completion
+from app.services.llm import llm_chat_completion
 
 def estimate_tokens(text: str) -> int:
     try:
@@ -241,7 +241,7 @@ def generate_draft_theme_metadata_llm(cluster_texts: list) -> dict:
     
     for attempt in range(1, max_retries + 1):
         try:
-            response_text = openrouter_chat_completion(prompt)
+            response_text, _usage = llm_chat_completion(prompt)
             completion_tokens = estimate_tokens(response_text)
             
             # clean markdown wrappers
