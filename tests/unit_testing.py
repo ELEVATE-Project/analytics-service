@@ -1194,6 +1194,29 @@ def test_pii_002_list_column_one_entry_per_statement_updates_correctly(monkeypat
     asyncio.run(run_test())
 
 
+def test_pii_002b_repeated_word_loops_are_collapsed_before_the_llm_call(monkeypatch):
+    """A speech-to-text loop ('हाँ हाँ हाँ ...') must not reach the model, which echoes it back and overruns max_tokens."""
+    import app.services.llm as llm_module
+
+    async def run_test():
+        _pii_setup(monkeypatch, sub_type="discussion",
+                   payload={"challenges": ["school on time " + "हाँ " * 300, "stmt two"]})
+        install_fake_llm(monkeypatch, content=json.dumps({
+            "challenges": [
+                {"statement_index": 0, "masked_text": "school on time हाँ हाँ", "pii_found": False, "abusive_language": False},
+                {"statement_index": 1, "masked_text": "stmt two", "pii_found": False, "abusive_language": False},
+            ]
+        }))
+        result = await pii_module.pii_and_abusive_language_detection_activity({
+            "submission_id": "1", "tenant_code": "mitra", "target_columns": ["challenges"],
+        })
+        assert result["status"] == "success"
+        request = llm_module.urllib.request.urlopen.call_args.args[0]
+        prompt = json.loads(request.data)["messages"][-1]["content"]
+        assert prompt.count("हाँ") == 2
+    asyncio.run(run_test())
+
+
 def test_pii_003_list_column_missing_statement_index_raises(monkeypatch):
     async def run_test():
         conn = _pii_setup(monkeypatch, sub_type="discussion", payload={"challenges": ["stmt one", "stmt two"]})

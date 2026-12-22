@@ -66,6 +66,7 @@ from app.services.feedback_extraction_constants import (
     MAX_PLACEHOLDERS,
     MAX_PROMPT_VARIABLE_CHARS,
     MAX_PROMPT_VARIABLES,
+    MAX_REPEAT_PHRASE_WORDS,
     MAX_URL_TLDS,
     PII_DIGIT_RUN_BOUNDS,
     PII_TYPE_DESCRIPTIONS,
@@ -74,6 +75,7 @@ from app.services.feedback_extraction_constants import (
     MULTI_VALUE_SEPARATOR,
     STATUS_EXTRACTED,
     STATUS_NOT_APPLICABLE,
+    REPEAT_KEEP,
     UNMAPPED_LABELS,
     STATUS_NOT_PROVIDED,
     STATUS_UNMAPPED,
@@ -785,6 +787,50 @@ def _clean(value: Any) -> str:
     return _SPACE_RE.sub(" ", _CONTROL_RE.sub(" ", value)).strip()
 
 
+_WORD_OR_SPACE_RE = re.compile(r"\S+|\s+")
+
+
+def collapse_repeats(text: str, max_phrase_words: int = MAX_REPEAT_PHRASE_WORDS, keep: int = REPEAT_KEEP) -> str:
+    """
+    A word or short phrase (up to `max_phrase_words` words) said more than `keep` times in a row is kept `keep`
+    times: speech-to-text sometimes loops on one word ('हाँ हाँ हाँ ...' hundreds of times), and such an answer would
+    blow the token budget of the model calls, the masking calls most of all, since they echo every answer back.
+    Words are compared case-insensitively. The whitespace between the words that are kept (line breaks included) is
+    left as it was, so a text that has no such run comes back exactly as given.
+    """
+    if not isinstance(text, str):
+        return text
+    tokens = _WORD_OR_SPACE_RE.findall(text)
+    word_at = [k for k, token in enumerate(tokens) if not token.isspace()]
+    folded = [tokens[k].casefold() for k in word_at]
+    drop: List[Tuple[int, int]] = []   # token ranges [first, last] taken out
+    i = 0
+    while i < len(folded):
+        step = 1
+        for n in range(1, max_phrase_words + 1):
+            unit = folded[i:i + n]
+            if len(unit) < n:
+                break
+            count = 1
+            while folded[i + count * n:i + (count + 1) * n] == unit:
+                count += 1
+            if count > keep:
+                # from just after the last kept word to the last word of the run; the space after the run stays
+                drop.append((word_at[i + n * keep - 1] + 1, word_at[i + n * count - 1]))
+                step = n * count
+                break
+        i += step
+    if not drop:
+        return text
+    out: List[str] = []
+    k = 0
+    for first, last in drop:
+        out.extend(tokens[k:first])
+        k = last + 1
+    out.extend(tokens[k:])
+    return "".join(out)
+
+
 def _cap_bot(text: str, limit: int) -> str:
     """Bot messages are the questionnaire's own text and carry no respondent PII: a very long one is cut."""
     if len(text) > limit:
@@ -820,6 +866,8 @@ def build_conversation(rows: Sequence[Mapping[str, Any]], closing_keys: Sequence
             text = _cap_bot(english if len(english) > 0 else message, limits.max_bot_message_chars)
             role = ROLE_BOT
         else:
+            message = collapse_repeats(message)
+            english = collapse_repeats(english)
             if (len(message) > limits.max_respondent_message_chars
                     or len(english) > limits.max_respondent_message_chars):
                 oversized = True
