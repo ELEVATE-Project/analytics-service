@@ -45,7 +45,7 @@ def test_parser_accepts_the_documented_forms_with_defaults():
     args = cli.build_parser().parse_args([
         "run", "--session-type", "Parent_Voice", "--tenant-code", "t1", "--limit", "5", "--submission-id", "x1", "--only-unprocessed",
         "--dry-run", "--concurrency", "2", "--model", "m", "--max-tokens", "900", "--timeout", "30", "--top", "3"])
-    assert (args.limit, args.submission_id, args.only_unprocessed, args.dry_run, args.concurrency) == (5, "x1", True, True, 2)
+    assert (args.limit, args.submission_id, args.only_unprocessed, args.dry_run, args.concurrency) == (5, ["x1"], True, True, 2)
     assert (args.model, args.max_tokens, args.timeout, args.top) == ("m", 900, 30, 3)
     assert cli.build_parser().parse_args(["show-config"]).session_type is None
     assert cli.build_parser().parse_args(["show-config", "--session-type", "Youth_Voice"]).session_type == "Youth_Voice"

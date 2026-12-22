@@ -7,6 +7,7 @@ Re-run the feedback metadata extraction of stored sessions with the LATEST (acti
     python migrate-scripts/reprocess_feedback_extraction.py --tenant-code mitra --apply --retry-failed
     python migrate-scripts/reprocess_feedback_extraction.py --tenant-code mitra --session-type Youth_Voice
     python migrate-scripts/reprocess_feedback_extraction.py --tenant-code mitra --apply --session-type Youth_Voice
+    python migrate-scripts/reprocess_feedback_extraction.py --tenant-code mitra --apply --submission-id 11,189 --submission-id 12,221
 
 The extraction itself is tools/run_feedback_extraction.py, called as a subprocess (`show-config`, then `run` once per
 persona); this script adds what a reprocess needs around it:
@@ -19,9 +20,17 @@ persona); this script adds what a reprocess needs around it:
 2. --retry-failed (with --apply, not with --dry-run): every feedback session of the selected personas whose status is
    'failed' is sent to POST /v1/retry-step, one session at a time, so its workflow status is set again by the normal
    path (the tool's `run` writes the extracted values but never changes a session's status).
-3. --apply: `run_feedback_extraction.py run` for each selected persona, every session (never --only-unprocessed), so
-   sessions that were already extracted are extracted again and their rows overwritten. --dry-run, --limit,
-   --concurrency and --model are passed through. Without --apply only the preflight runs.
+   NOTE: a retried session runs the session's FULL workflow again, PII / abusive-language masking included.
+3. --apply: `run_feedback_extraction.py run --metadata-only --temporal` for each selected persona, every session (never
+   --only-unprocessed), so sessions that were already extracted are extracted again and their rows overwritten.
+   METADATA ONLY: no feedback_pii_and_abusive_language_detection call is made; pii_detected, abusive_language and the
+   stored masking results stay as they are. Each session runs as its own Temporal workflow
+   FeedbackMetadataReextractionWorkflow, id feedback-metadata-reextract-<tenant>-<submission_id> (a worker with that
+   workflow must be running); --no-temporal runs the same extraction in the tool's own process instead. --dry-run,
+   --limit, --concurrency, --model and --workflow-timeout are passed through. Without --apply only the preflight runs.
+   --submission-id (repeatable) limits the run, and --retry-failed, to those sessions. One flag is ONE id, exactly as
+   stored: Mitra ids contain commas, so --submission-id 11,189 is the session '11,189', never 11 and 189. An id
+   that is not a session of a persona is simply not selected for that persona.
 
 The report holds the tool's aggregates only (counts per field and status, most frequent category labels): never
 conversation text or respondent answers. It is printed and written to logs/reprocess_feedback_extraction_<UTC time>.json.
@@ -70,10 +79,19 @@ def show_config(runner: Runner, session_type: Optional[str] = None) -> List[Dict
 
 
 def run_command(session_type: str, args: argparse.Namespace) -> List[str]:
-    """The `run` arguments for one persona: every session (never --only-unprocessed), the pass-through options."""
-    command = ["run", "--tenant-code", args.tenant_code, "--session-type", session_type]
+    """
+    The `run` arguments for one persona: every session (never --only-unprocessed), metadata only (no masking call),
+    through Temporal unless --no-temporal, and the pass-through options.
+    """
+    command = ["run", "--tenant-code", args.tenant_code, "--session-type", session_type, "--metadata-only"]
+    if not getattr(args, "no_temporal", False):
+        command.append("--temporal")
+        if getattr(args, "workflow_timeout", None) is not None:
+            command += ["--workflow-timeout", str(args.workflow_timeout)]
     if args.dry_run:
         command.append("--dry-run")
+    for submission_id in dict.fromkeys(getattr(args, "submission_ids", None) or []):
+        command += ["--submission-id", submission_id]
     if args.limit is not None:
         command += ["--limit", str(args.limit)]
     if args.concurrency is not None:
@@ -138,11 +156,16 @@ async def active_prompts(conn, prompt_names: Sequence[str]) -> Dict[str, Optiona
 
 # ------------------------------------------------------------------------------------------------ retry
 
-async def failed_sessions(conn, tenant_code: str, session_types: Sequence[str]) -> List[Dict[str, str]]:
-    rows = await conn.fetch(
-        "SELECT submission_id, session_id, tenant_code, session_type FROM submissions "
-        "WHERE tenant_code = $1 AND submission_type = 'feedback' AND status = 'failed' "
-        "AND session_type = ANY($2::text[]) ORDER BY session_type, submission_id", tenant_code, list(session_types))
+async def failed_sessions(conn, tenant_code: str, session_types: Sequence[str],
+                          submission_ids: Optional[Sequence[str]] = None) -> List[Dict[str, str]]:
+    sql = ("SELECT submission_id, session_id, tenant_code, session_type FROM submissions "
+           "WHERE tenant_code = $1 AND submission_type = 'feedback' AND status = 'failed' "
+           "AND session_type = ANY($2::text[])")
+    params: List[Any] = [tenant_code, list(session_types)]
+    if submission_ids:
+        params.append(list(submission_ids))
+        sql += " AND submission_id = ANY($3::text[])"
+    rows = await conn.fetch(sql + " ORDER BY session_type, submission_id", *params)
     return [dict(r) for r in rows]
 
 
@@ -182,6 +205,10 @@ def build_parser() -> argparse.ArgumentParser:
                         metavar="SESSION_TYPE",
                         help="only this persona (session type), for example Youth_Voice (repeatable; default: every "
                              "persona with an active extraction config)")
+    parser.add_argument("--submission-id", "--submission_id", type=_submission_id, action="append",
+                        dest="submission_ids", metavar="ID",
+                        help="only this session, exactly as stored (ids contain commas: 11,189 is ONE id); repeat the "
+                             "flag for several (default: every session of the personas)")
     parser.add_argument("--apply", action="store_true",
                         help="run the extraction (without it only the preflight runs: no LLM call, nothing written)")
     parser.add_argument("--dry-run", action="store_true", help="passed to the tool: call the LLM but write nothing")
@@ -190,10 +217,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", help="passed to the tool: LLM model for this run")
     parser.add_argument("--retry-failed", action="store_true",
                         help="before the run, send every failed feedback session of the personas to /v1/retry-step "
-                             "(needs --apply; skipped with --dry-run)")
+                             "(needs --apply; skipped with --dry-run). This runs the session's FULL workflow, PII / "
+                             "abusive-language masking included")
+    parser.add_argument("--no-temporal", action="store_true",
+                        help="run the extraction in the tool's own process instead of one Temporal workflow per session")
+    parser.add_argument("--workflow-timeout", type=_positive,
+                        help="passed to the tool: seconds one session's workflow may take (default 3600)")
     parser.add_argument("--api-url", default="http://localhost:8000/v1/retry-step", help="the retry-step endpoint")
     parser.add_argument("--log-dir", type=Path, default=DEFAULT_LOG_DIR, help="where the JSON report is written")
     return parser
+
+
+def _submission_id(text: str) -> str:
+    """One submission id as stored (commas are part of it: '11,189'); surrounding spaces dropped, never empty."""
+    value = text.strip()
+    if value == "":
+        raise argparse.ArgumentTypeError("a submission id cannot be empty")
+    return value
 
 
 def _positive(text: str) -> int:
@@ -210,7 +250,8 @@ async def _database_steps(args: argparse.Namespace, session_types: Sequence[str]
     conn = await asyncpg.connect(settings.DATABASE_URL, timeout=10)
     try:
         prompts = await active_prompts(conn, prompt_names)
-        failed = await failed_sessions(conn, args.tenant_code, session_types) if want_failed else []
+        ids = list(dict.fromkeys(getattr(args, "submission_ids", None) or [])) or None
+        failed = await failed_sessions(conn, args.tenant_code, session_types, ids) if want_failed else []
         return prompts, failed
     finally:
         await conn.close()
@@ -225,6 +266,9 @@ def execute(args: argparse.Namespace, runner: Runner = run_tool,
     session_types = list(dict.fromkeys(args.personas)) if args.personas else sorted(configs)
     report: Dict[str, Any] = {"tenant_code": args.tenant_code, "personas": session_types,
                               "mode": "preflight only" if not args.apply else ("dry run" if args.dry_run else "apply"),
+                              "scope": "metadata extraction only (no PII / abusive-language masking call)",
+                              "runner": "in-process" if getattr(args, "no_temporal", False) else "temporal",
+                              "submission_ids": list(dict.fromkeys(getattr(args, "submission_ids", None) or [])) or "all",
                               "started_at": datetime.now(timezone.utc).isoformat()}
     if not session_types:
         report["preflight"] = {"ok": False, "problems": ["no persona has an active extraction config"], "configs": []}
@@ -289,6 +333,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     if args.retry_failed and not args.apply:
         print("note: --retry-failed only counts the failed sessions without --apply", file=sys.stderr)
+    if args.retry_failed:
+        print("warning: --retry-failed re-runs the full workflow of each failed session, which includes the PII / "
+              "abusive-language masking call", file=sys.stderr)
     sys.path.insert(0, str(PROJECT_ROOT))
     try:
         code, report = execute(args)
