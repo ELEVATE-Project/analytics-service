@@ -17,7 +17,10 @@ with workflow.unsafe.imports_passed_through():
     from app.temporal.story_rating_activity import story_rating_activity
     from app.temporal.statement_category_activity import statement_category_activity
     from app.temporal.migration_activity import run_migration_activity
-    from app.temporal.feedback_extraction_activity import feedback_metadata_extraction_activity
+    from app.temporal.feedback_extraction_activity import (
+        feedback_metadata_extraction_activity,
+        feedback_metadata_reextraction_activity,
+    )
     from app.services.feedback_extraction_constants import extraction_activity_timeout_seconds
     from app.services.feedback_config_validation import FEEDBACK_PROCESS_STEP_NAMES
     from app.config import settings
@@ -461,4 +464,21 @@ class TriggerBulkRetryWorkflow:
         )
 
 
-
+@workflow.defn
+class FeedbackMetadataReextractionWorkflow:
+    """
+    One stored feedback session's metadata extraction run AGAIN (migrate-scripts/reprocess_feedback_extraction.py
+    starts one per session, workflow id feedback-metadata-reextract-<tenant>-<submission_id>, so every session of a
+    reprocess can be found in the Temporal UI). It runs feedback_metadata_reextraction_activity only: no PII /
+    abusive-language masking call and no change to the submission's status or process_status.
+    """
+    @workflow.run
+    async def run(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        llm_timeout = params.get("llm_timeout_seconds")
+        effective_llm_timeout = llm_timeout if llm_timeout is not None else settings.LLM_TIMEOUT_SECONDS
+        return await workflow.execute_activity(
+            feedback_metadata_reextraction_activity,
+            params,
+            start_to_close_timeout=timedelta(seconds=extraction_activity_timeout_seconds(effective_llm_timeout)),
+            retry_policy=RetryPolicy(maximum_attempts=3, initial_interval=timedelta(seconds=2), backoff_coefficient=2.0),
+        )

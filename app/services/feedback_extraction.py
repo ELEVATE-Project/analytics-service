@@ -1899,6 +1899,7 @@ def extract(
     masking: Optional[Any] = None,
     progress: Optional[Callable[[str, str, Optional[Mapping[str, Any]]], None]] = None,
     questionnaire_version: Optional[str] = None,
+    metadata_only: bool = False,
 ) -> ExtractionRun:
     """
     Conversation -> prompt -> `call_llm(prompt)` -> validated result. `call_llm` returns (answer text, usage dict).
@@ -1936,7 +1937,14 @@ def extract(
     never receives text, and an error in it is not allowed to disturb the extraction. A call whose answer cannot be
     used raises with the answer attached as `exc.response` (for a failure log); a successful run carries the answers
     in `run.response` and `run.masking.response`.
+
+    `metadata_only` (a reprocess of the fields alone) makes the extraction call only: `masking` must be None, a
+    fields-only prompt is accepted without a masking step, and the model's answer need not hold a `pii` object. The
+    run's PII flag then comes from the local check alone; the caller does not store it (see save_extraction).
     """
+    if metadata_only and masking is not None:
+        raise ValueError("a metadata-only extraction makes no masking call: pass masking=None")
+
     def note(stage: str, status: str, usage: Optional[Mapping[str, Any]] = None) -> None:
         if progress is not None:
             try:
@@ -2001,7 +2009,7 @@ def extract(
     extraction_conversation = original if config.pii_policy.extraction_text == EXTRACTION_TEXT_ORIGINAL else conversation
     try:
         prompt = render_prompt(system_template, user_template, config, extraction_conversation)
-        if masking is None and "{{pii_types}}" not in system_template:
+        if masking is None and not metadata_only and "{{pii_types}}" not in system_template:
             raise ExtractionConfigError(
                 "a fields-only extraction prompt (without {{pii_types}}) requires a masking step"
             )
@@ -2013,7 +2021,7 @@ def extract(
             raise
         usage = usage if isinstance(usage, dict) else {}
         try:
-            result = parse_model_response(answer, config, require_pii=(masking is None))
+            result = parse_model_response(answer, config, require_pii=(masking is None and not metadata_only))
         except ExtractionOutputError as exc:
             exc.usage = usage
             exc.response = answer
