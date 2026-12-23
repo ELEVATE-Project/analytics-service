@@ -168,6 +168,13 @@ class FieldSpec:
     allowed_by: Optional[Tuple[str, Dict[str, Tuple[str, ...]]]] = None
                                       # (earlier field, its value -> the categories of this field allowed with it): any other
                                       # value of this field is unmapped (course_details per education_level)
+    not_applicable_label: Optional[str] = None  # category fields only: one of its categories, written instead of 'N/A' when
+                                                # the field does not apply (the status stays not_applicable)
+
+    @property
+    def not_applicable_value(self) -> str:
+        """The value of this field when it does not apply (versions / applies_when): its own label, else 'N/A'."""
+        return self.not_applicable_label if self.not_applicable_label is not None else LABEL_NOT_APPLICABLE
 
     @property
     def no_answer_label(self) -> str:
@@ -227,7 +234,7 @@ _TOP_KEYS = {"schema_version", "persona", "session_type", "source_note", "fields
              "prompt_variables", "limits", "placeholders", "copy_to_submission"}
 _FIELD_KEYS = {"name", "kind", "description", "categories", "guidance", "provisional", "min", "max", "sensitive",
                "store_raw", "multi", "aliases", "bands", "versions", "applies_when", "not_answered_label", "combines",
-               "allowed_by"}
+               "allowed_by", "not_applicable_label"}
 _LLM_KEYS = {"model", "max_tokens", "timeout_seconds"}
 _PII_KEYS = {"types", "min_digit_run", "min_digit_run_short_groups", "url_tlds", "mask_before_call", "masking_prompt_name",
              "extraction_text"}
@@ -705,6 +712,14 @@ def parse_extraction_config(raw: Any) -> ExtractionConfig:
                 raise ExtractionConfigError(f"{where}: only a category field has a not_answered_label")
             if not isinstance(not_answered_label, str) or not_answered_label not in categories:
                 raise ExtractionConfigError(f"{where}.not_answered_label must be one of the field's categories")
+        not_applicable_label: Optional[str] = None
+        if "not_applicable_label" in item:
+            # written instead of 'N/A' (a dashboard that shows one Not specified for every non-answer); status stays not_applicable
+            not_applicable_label = item["not_applicable_label"]
+            if kind != KIND_CATEGORY:
+                raise ExtractionConfigError(f"{where}: only a category field has a not_applicable_label")
+            if not isinstance(not_applicable_label, str) or not_applicable_label not in categories:
+                raise ExtractionConfigError(f"{where}.not_applicable_label must be one of the field's categories")
         combines = None
         if "combines" in item:
             if kind != KIND_CATEGORY or multi:
@@ -717,7 +732,8 @@ def parse_extraction_config(raw: Any) -> ExtractionConfig:
             allowed_by = _parse_allowed_by(item["allowed_by"], fields, categories, where)
         fields.append(FieldSpec(name, kind, item["description"].strip(), categories, guidance, provisional,
                                 min_value, max_value, sensitive, store_raw, multi, aliases, bands, versions,
-                                applies_when, not_answered_label, applies_if_answered, combines, allowed_by))
+                                applies_when, not_answered_label, applies_if_answered, combines, allowed_by,
+                                not_applicable_label))
 
     pii_types: Tuple[str, ...] = PII_TYPES
     pii_descriptions: Dict[str, str] = {}
@@ -1419,8 +1435,12 @@ def oversized_result(config: ExtractionConfig) -> ExtractionResult:
 
 
 def not_applicable_result(spec: FieldSpec, why: str) -> FieldResult:
-    """A field that does not apply: the value is 'N/A', the status not_applicable, and the justification says why (no respondent text)."""
-    return FieldResult(spec.name, LABEL_NOT_APPLICABLE, None, STATUS_NOT_APPLICABLE, None, why, (LABEL_NOT_APPLICABLE,))
+    """
+    A field that does not apply: the value is 'N/A' (or the field's not_applicable_label), the status not_applicable, and
+    the justification says why (no respondent text).
+    """
+    label = spec.not_applicable_value
+    return FieldResult(spec.name, label, None, STATUS_NOT_APPLICABLE, None, why, (label,))
 
 
 def complete_result(config: ExtractionConfig, version: Optional[str], asked: ExtractionResult) -> ExtractionResult:
