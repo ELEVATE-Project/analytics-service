@@ -243,8 +243,3 @@ def test_the_place_words_go_to_the_prompt_as_a_short_chat():
 def test_apply_refuses_llm_and_limit(capsys):
     assert script.main(["--tenant-code", "mitra", "--apply", "plan.json", "--use-llm"]) == 2
     assert "--apply takes no" in capsys.readouterr().err
-
-
-def test_undo_runs_alone(capsys):
-    assert script.main(["--tenant-code", "mitra", "--undo", "b.json", "--apply", "p.json"]) == 2
-    assert "--undo runs alone" in capsys.readouterr().err

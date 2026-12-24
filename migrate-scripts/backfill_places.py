@@ -5,15 +5,12 @@ Backfill the state and district of feedback sessions stored before the official 
     python migrate-scripts/backfill_places.py --tenant-code mitra                       # dry run: find + group, no LLM
     python migrate-scripts/backfill_places.py --tenant-code mitra --use-llm             # dry run: LLM reads every group
     python migrate-scripts/backfill_places.py --tenant-code mitra --apply PLAN.json     # write the plan
-    python migrate-scripts/backfill_places.py --tenant-code mitra --undo BACKUP.json    # put the old values back
 
 1. Dry run: finds every session whose saved state + district is not in the district list, groups them by raw words and,
    with --use-llm, reads each group once (up to 2 tries) with the active Youth_Voice extraction config and its prompt,
    as new sessions are read. It writes the plan (old and new values) to --log-dir and nothing to the database.
-2. --apply: in one transaction, backs up the old values to a file, then writes the plan to feedback_extracted_data and
-   submissions. A session whose values changed since the dry run is skipped. raw_value, config_version_id and
-   prompt_version_id stay as they are.
-3. --undo: puts the backed-up values back, only where the row still holds what --apply wrote.
+2. --apply: in one transaction, writes the plan to feedback_extracted_data and submissions. A session whose values
+   changed since the dry run is skipped. raw_value, config_version_id and prompt_version_id stay as they are.
 
 Connects with DATABASE_URL directly (not the application's startup, which can reset a development database).
 """
@@ -265,7 +262,7 @@ async def prepare(con, tenant: str, use_llm: bool, limit: Optional[int], model: 
 
 def what_to_write(plan: List[dict], current: Dict[Tuple[str, str], dict]) -> Tuple[Dict[str, List[tuple]], Dict[str, int]]:
     """
-    Which rows --apply writes. current = {(session_id, field): {"id", "value", ...}} as the database holds them now.
+    Which rows --apply writes. current = {(session_id, field): {"value", ...}} as the database holds them now.
     A session is written only when both its rows still hold the plan's old values; a field whose row does not exist
     is not written. Returns ({field: [(session_id, new value, status, justification, confidence)]}, counts).
     """
@@ -317,7 +314,7 @@ async def apply(con, tenant: str, plan_path: Path) -> Dict[str, object]:
     ids = [p["session_id"] for p in plan]
     async with con.transaction():
         rows = await con.fetch(
-            """SELECT f.id, s.session_id, f.field_name, f.value, f.value_list, f.status, f.justification, f.confidence
+            """SELECT s.session_id, f.field_name, f.value
                FROM feedback_extracted_data f JOIN submissions s USING (submission_id, tenant_code)
                WHERE f.tenant_code = $1 AND s.session_id = ANY($2::text[]) AND f.field_name IN ('state', 'district')
                FOR UPDATE OF f""", tenant, ids)
@@ -326,17 +323,6 @@ async def apply(con, tenant: str, plan_path: Path) -> Dict[str, object]:
         sids = sorted({w[0] for f in writes for w in writes[f]})
         if not sids:
             return {"applied": True, "sessions_updated": 0, **counts}
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        backup_path = plan_path.with_name(f"{plan_path.stem}_backup_{stamp}.json")
-        backup = [{"id": str(current[(sid, f)]["id"]), "session_id": sid, "field_name": f,
-                   "value": current[(sid, f)]["value"], "value_list": list(current[(sid, f)]["value_list"] or []) or None,
-                   "status": current[(sid, f)]["status"], "justification": current[(sid, f)]["justification"],
-                   "confidence": None if current[(sid, f)]["confidence"] is None else float(current[(sid, f)]["confidence"]),
-                   "written": new}
-                  for f in writes for sid, new, *_rest in writes[f]]
-        # the backup is on disk before anything changes; if the transaction fails, it only describes untouched rows
-        backup_path.write_text(json.dumps({"tenant_code": tenant, "plan": str(plan_path), "rows": backup},
-                                          indent=1, ensure_ascii=False), encoding="utf-8")
         for f in ("state", "district"):
             if writes[f]:
                 rows_f = writes[f]
@@ -345,28 +331,7 @@ async def apply(con, tenant: str, plan_path: Path) -> Dict[str, object]:
                                   # as the extraction stores it: the decimal as written (0.99), not a binary float
                                   [None if w[4] is None else Decimal(str(round(float(w[4]), 2))) for w in rows_f])
         await con.execute(COPY_TO_SUBMISSIONS, tenant, sids)
-    return {"applied": True, "sessions_updated": len(sids), "rows_written": len(backup),
-            "backup": str(backup_path), **counts}
-
-
-async def undo(con, tenant: str, backup_path: Path) -> Dict[str, object]:
-    data = json.loads(backup_path.read_text(encoding="utf-8"))
-    if data.get("tenant_code") != tenant:
-        raise ValueError(f"the backup is for tenant {data.get('tenant_code')!r}, not {tenant!r}")
-    rows = data["rows"]
-    async with con.transaction():
-        # only a row that still holds what --apply wrote is put back
-        done = await con.execute(
-            """UPDATE feedback_extracted_data f
-               SET value = b.value, value_list = b.value_list, status = b.status,
-                   justification = b.justification, confidence = b.confidence
-               FROM jsonb_to_recordset($2::jsonb)
-                    AS b(id uuid, value text, value_list text[], status text, justification text, confidence numeric,
-                         written text)
-               WHERE f.tenant_code = $1 AND f.id = b.id AND f.value IS NOT DISTINCT FROM b.written""",
-            tenant, json.dumps(rows))
-        await con.execute(COPY_TO_SUBMISSIONS, tenant, sorted({r["session_id"] for r in rows}))
-    return {"applied": True, "undo": True, "rows_restored": int(done.split()[-1]), "rows_in_backup": len(rows)}
+    return {"applied": True, "sessions_updated": len(sids), "rows_written": sum(len(w) for w in writes.values()), **counts}
 
 
 async def _run(args) -> Dict[str, object]:
@@ -374,8 +339,6 @@ async def _run(args) -> Dict[str, object]:
     from app.config import settings
     con = await asyncpg.connect(settings.DATABASE_URL)
     try:
-        if args.undo:
-            return await undo(con, args.tenant_code, args.undo)
         if args.apply:
             return await apply(con, args.tenant_code, args.apply)
         return await prepare(con, args.tenant_code, args.use_llm, args.limit, args.model, args.concurrency, args.log_dir)
@@ -394,7 +357,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--tenant-code", required=True, help="tenant of the sessions, for example mitra")
     parser.add_argument("--apply", type=Path, metavar="PLAN.json", help="write the dry run's plan (no LLM call)")
-    parser.add_argument("--undo", type=Path, metavar="BACKUP.json", help="put back the values in an --apply backup")
     parser.add_argument("--use-llm", action="store_true",
                         help="dry run: the LLM (raw place words only) decides every group, one call per group")
     parser.add_argument("--limit", type=_positive, help="dry run: only the N biggest groups")
@@ -406,9 +368,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.undo and (args.apply or args.use_llm or args.limit):
-        print("error: --undo runs alone", file=sys.stderr)
-        return 2
     if args.apply and (args.use_llm or args.limit):
         print("error: --apply takes no --use-llm or --limit; it writes the plan as it is", file=sys.stderr)
         return 2
@@ -417,10 +376,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    if result.get("undo"):
-        print("UNDO: old values put back")
-    else:
-        print("APPLIED: changes committed" if result["applied"] else "DRY RUN: nothing written to the database")
+    print("APPLIED: changes committed" if result["applied"] else "DRY RUN: nothing written to the database")
     print(json.dumps(result, indent=2, sort_keys=True, default=str))
     return 0
 
