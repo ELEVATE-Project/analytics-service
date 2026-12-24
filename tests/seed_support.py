@@ -14,6 +14,8 @@ this module:
                                                 extraction_config_id, program_name)
   * `mitra_config_v1` / `gforms_config_v1` / `extraction_config_v1`(persona)   fresh dicts by persona name
   * `extraction_config_id(session_type)`        the id of that persona's extraction config
+  * `state_list_v1` / `district_list_v1` / `place_lists`   the lists of section 4; `with_place_lists(config)` is the
+                                                newest config version of a persona (section 3), made from the one before
   * `seed_config_blocks()`                      every CONFIG block with its parsed ids (for the SQL-file tests)
   * `SEED_CONFIG_COUNT` / `SEED_UPLOAD_CONFIG_COUNT` / `SEED_EXTRACTION_CONFIG_COUNT`   counts derived from the blocks
   * `SEED_NOTE_UPLOAD` / `SEED_NOTE_EXTRACTION` the seeded change_note of each config type
@@ -52,7 +54,7 @@ _LEADER_ROW = re.compile(
 _PROGRAM_ROW = re.compile(
     rf"INSERT INTO programs .*?SELECT '({_UUID})'::uuid, '({_UUID})'::uuid, {_STR}, {_STR}\n", re.DOTALL)
 _CONFIG_ROW = re.compile(
-    rf"INSERT INTO config \(.*?\)\nSELECT '({_UUID})'::uuid, {_STR}, {_STR}, {_STR}, '({_UUID})'::uuid, {_STR}, NULL, "
+    rf"INSERT INTO config \(.*?\)\nSELECT '({_UUID})'::uuid, {_STR}, {_STR}, {_STR}, (?:'({_UUID})'::uuid|NULL), {_STR}, NULL, "
     rf"{_STR}, {_STR_OR_NULL}, {_STR_OR_NULL}\n", re.DOTALL)
 _VERSION_ROW = re.compile(
     rf"INSERT INTO config_version .*?SELECT '({_UUID})'::uuid, 1, TRUE, \$cfg\$\n(.*?)\n\$cfg\$::jsonb, {_STR}, {_STR}\n",
@@ -133,6 +135,59 @@ def _find(config_type: str, config_source: str, session_type: str) -> Dict[str, 
 def load_seed_config(config_type: str, config_source: str, session_type: str) -> Dict[str, Any]:
     """The version-1 config JSON of the `-- CONFIG <type> <source> <session_type>` block, as a fresh dict."""
     return copy.deepcopy(_find(config_type, config_source, session_type)["config"])
+
+
+STATE_LIST_NAME = "state_list"
+DISTRICT_LIST_NAME = "district_list"
+SEVERAL_STATES = (" If several states are named, choose the one that has the district they named. If the district is in more than "
+                  "one of the named states, or no district is given, answer Unmapped.")
+PICK_DISTRICT = (
+    " Answer with the allowed value that is the official name of the district they named. Map old names, other spellings and cities "
+    "to the official name (Ramanagara is now Bengaluru South). It must be a district of the respondent's state: if not, answer "
+    "Unmapped. If several districts are named, return the first one that is in their state. Do not guess a district the respondent "
+    "did not name. Only 'Mumbai', only 'Delhi' or only 'Champaran' can be more than one district: answer Unmapped ('Mumbai City' and "
+    "'South Mumbai' are Mumbai).")
+
+
+STATE_UNMAPPED = ("a geographical location that does not identify one specific state or union territory"
+                  " (for example North India or South India)")
+DISTRICT_UNMAPPED = ("a geographical location that does not identify one specific district (for example North India"
+                     " or South India), or a district name that is in several states when the person does not say the state")
+
+
+def state_list_v1() -> Dict[str, Any]:
+    """The seeded state list (section 4 of the file), as a fresh dict."""
+    return load_seed_config(STATE_LIST_NAME, SOURCE_ANY, SOURCE_ANY)
+
+
+def district_list_v1() -> Dict[str, Any]:
+    """The seeded district list (section 4 of the file), as a fresh dict."""
+    return load_seed_config(DISTRICT_LIST_NAME, SOURCE_ANY, SOURCE_ANY)
+
+
+def place_lists() -> Dict[str, Any]:
+    """Both seeded lists, by the name the extraction configs call them with."""
+    return {STATE_LIST_NAME: state_list_v1(), DISTRICT_LIST_NAME: district_list_v1()}
+
+
+def with_place_lists(config: Dict[str, Any]) -> Dict[str, Any]:
+    """`config` as its next version in the file (section 3): state and district from the lists (a fresh dict)."""
+    config = copy.deepcopy(config)
+    by_name = {f["name"]: f for f in config["fields"]}
+    del by_name["state"]["aliases"], by_name["state"]["guidance"]["Delhi"]
+    by_name["state"]["guidance"]["Unmapped"] = STATE_UNMAPPED
+    by_name["district"]["guidance"]["Unmapped"] = DISTRICT_UNMAPPED
+    by_name["state"].update(
+        state_list_config=STATE_LIST_NAME,
+        categories=["state_list_config", "Prefer not to say", "Unmapped", "Invalid response", "Outside India"],
+        description=by_name["state"]["description"].replace(
+            "names a district or a city that belongs to", "names a district, or the city they live in, that belongs to") + SEVERAL_STATES)
+    by_name["district"].update(
+        kind="category",
+        district_list_config=DISTRICT_LIST_NAME,
+        categories=["district_list_config", "Prefer not to say", "Unmapped", "Invalid response", "Outside India"],
+        description=by_name["district"]["description"].split(" (free text).")[0] + "." + PICK_DISTRICT)
+    return config
 
 
 def _build_personas() -> Dict[str, Dict[str, Any]]:

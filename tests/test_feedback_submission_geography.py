@@ -106,10 +106,11 @@ def test_a_bad_mapping_is_refused_when_the_config_is_parsed(copy, message):
 def test_the_seeded_extraction_configs_all_copy_state_and_district():
     import re
     from pathlib import Path
+    from seed_support import place_lists
     text = (Path(__file__).resolve().parent.parent / "seed_config.sql").read_text(encoding="utf-8")
     blocks = re.findall(r"\$cfg\$\n(.*?)\n\$cfg\$::jsonb", text, re.DOTALL)
     extraction = [json.loads(b) for b in blocks if '"fields"' in b and '"session_type"' in b]
-    assert len(extraction) == 9      # 4 version-1 configs, Parent v2, the 4 category-update versions
+    assert len(extraction) == 13     # 4 version-1 configs, Parent v2, the 4 category-update versions, the 4 district-list versions
     for raw in extraction:
         assert raw["copy_to_submission"] == {"state": "state", "district": "district"}
-        assert fx.parse_extraction_config(raw).submission_columns == {"state": "state", "district": "district"}
+        assert fx.parse_extraction_config(raw, place_lists()).submission_columns == {"state": "state", "district": "district"}

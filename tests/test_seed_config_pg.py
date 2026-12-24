@@ -18,7 +18,9 @@ import pg_support
 
 from app.config import settings
 from app.database.db import db
-from seed_support import PERSONAS, extraction_config_id, extraction_config_v1, mitra_config_v1, seed_config, seed_config_blocks
+from app.database.feedback_extraction_operations import ExtractionSetupError, load_extraction_config
+from seed_support import (
+    PERSONAS, extraction_config_id, extraction_config_v1, mitra_config_v1, seed_config, seed_config_blocks, state_list_v1, with_place_lists)
 
 DSN = pg_support.SERVER_URL
 pytestmark = pytest.mark.skipif(
@@ -27,7 +29,7 @@ pytestmark = pytest.mark.skipif(
 BLOCKS = seed_config_blocks()
 YOUTH = PERSONAS["Youth"]
 PARENT = PERSONAS["Parent"]
-COUNTS = {"leader_category": 4, "programs": 4, "config": 11, "config_version": 16}   # 11 v1 + Parent v2 + 4 category-update versions
+COUNTS = {"leader_category": 4, "programs": 4, "config": 13, "config_version": 22}   # 11 v1 + Parent v2 + 4 category-update versions + 2 lists + 4 district-list versions
 
 
 def _run(body, tenant=True):
@@ -72,13 +74,14 @@ async def _versions(conn, config_id):
 
 # ------------------------------------------------------------------------------------------------ what it writes
 
-def test_the_seed_writes_4_categories_4_programs_11_configs_and_11_active_version_1_rows():
+def test_the_seed_writes_4_categories_4_programs_13_configs_each_with_one_active_version():
     async def body(conn):
         await seed_config(conn)
         assert await _counts(conn) == COUNTS
         rows = await conn.fetch("SELECT config_id::text, version, is_active, created_by FROM config_version")
-        assert {(r["version"], r["is_active"], r["created_by"]) for r in rows} == {(1, True, "seed"), (1, False, "seed"), (2, True, "seed"), (2, False, "seed"), (3, True, "seed")}
-        assert len({r["config_id"] for r in rows}) == 11
+        assert {(r["version"], r["is_active"], r["created_by"]) for r in rows} == {(1, True, "seed"), (1, False, "seed"), (2, False, "seed"), (3, True, "seed"), (3, False, "seed"),
+                                                                                   (4, True, "seed")}
+        assert len({r["config_id"] for r in rows}) == 13
         assert await conn.fetchval("SELECT count(*) FROM tenant") == 1                 # the tenant was there: not duplicated
     _run(body)
 
@@ -117,7 +120,7 @@ def test_the_seeded_configs_are_the_ones_the_loaders_find():
             "SELECT cv.config FROM config c JOIN config_version cv ON cv.config_id = c.id AND cv.is_active "
             "WHERE c.config_type = 'feedback_upload' AND c.config_source = 'mitra' AND c.session_type = $1", YOUTH["session_type"])
         assert _json(active) == mitra_config_v1("Youth")
-        ext = await conn.fetchval("SELECT config FROM config_version WHERE config_id = $1::uuid", extraction_config_id("Parent_Voice"))
+        ext = await conn.fetchval("SELECT config FROM config_version WHERE config_id = $1::uuid AND version = 1", extraction_config_id("Parent_Voice"))
         assert _json(ext) == extraction_config_v1("Parent")
     _run(body)
 
@@ -197,7 +200,7 @@ def test_a_user_edit_a_new_active_version_with_version_1_kept_inactive_is_never_
         await seed_config(conn)
         assert await _snapshot(conn) == before
         versions = await _versions(conn, cid)
-        assert [(v[0], v[1]) for v in versions] == [(1, False), (2, False), (3, True)] and versions[2][2] == edited
+        assert [(v[0], v[1]) for v in versions] == [(1, False), (2, False), (3, False), (4, True)] and versions[3][2] == edited
     _run(body)
 
 
@@ -282,9 +285,9 @@ def test_the_documented_recipe_writes_a_new_active_version_and_the_seed_keeps_it
                 "FROM config_version WHERE config_id = $1::uuid", cid, json.dumps(new))
         await seed_config(conn)
         versions = await _versions(conn, cid)
-        assert [(v[0], v[1], v[3]) for v in versions] == [(1, False, "seed"), (2, False, "seed"), (3, True, "ops")]
-        assert versions[2][2] == new
-        assert await conn.fetchval("SELECT count(*) FROM config_version WHERE is_active") == 11     # one active per config
+        assert [(v[0], v[1], v[3]) for v in versions] == [(1, False, "seed"), (2, False, "seed"), (3, False, "seed"), (4, True, "ops")]
+        assert versions[3][2] == new
+        assert await conn.fetchval("SELECT count(*) FROM config_version WHERE is_active") == 13     # one active per config
         assert await conn.fetchval(
             "SELECT count(*) FROM (SELECT config_id FROM config_version WHERE is_active GROUP BY 1 HAVING count(*) > 1) t") == 0
     _run(body)
@@ -310,3 +313,64 @@ def test_initialize_schema_runs_the_seed_on_an_empty_database_and_every_restart_
             db.pool = None
             await pool.close()
     _run(body, tenant=False)
+
+
+# ------------------------------------------------------------------------------------------------ the versions with the lists
+
+def test_every_persona_gets_a_version_that_calls_the_two_lists_and_nothing_else_changes():
+    async def body(conn):
+        await seed_config(conn)
+        for persona, newest in (("Youth", 3), ("Parent", 4), ("General Public", 3), ("Educator", 3)):
+            session_type = PERSONAS[persona]["session_type"]
+            versions = {v[0]: v for v in await _versions(conn, extraction_config_id(session_type))}
+            assert [n for n, v in versions.items() if v[1]] == [newest]
+            assert versions[newest][2] == with_place_lists(versions[newest - 1][2])
+            program_id = await conn.fetchval("SELECT program_id FROM config WHERE id = $1::uuid", extraction_config_id(session_type))
+            loaded = await load_extraction_config(conn, "mitra", session_type, program_id, "mitra")
+            assert loaded["version"] == newest
+            state, district = (next(f for f in loaded["config"].fields if f.name == name) for name in ("state", "district"))
+            assert district.allowed_by[0] == "state" and len(district.allowed_by[1]) == 36
+            assert list(state.categories[:36]) == sorted(state_list_v1()["states"]) and "Orissa" in state.aliases["Odisha"]
+    _run(body)
+
+
+@pytest.mark.parametrize("setup, expected", [
+    # edited by hand before this release: version 3 is the operator's, so the seed leaves the config alone
+    ("INSERT INTO config_version (config_id, version, is_active, config) SELECT config_id, 3, FALSE, config FROM config_version "
+     "WHERE config_id = $1::uuid AND version = 2", [(1, False), (2, True), (3, False)]),
+    # switched off by hand with no version 3 yet: the seed adds version 3 as the active one, as every earlier version was added
+    ("UPDATE config_version SET is_active = FALSE WHERE config_id = $1::uuid", [(1, False), (2, False), (3, True)]),
+])
+def test_the_new_version_next_to_an_edited_or_switched_off_config(setup, expected):
+    async def body(conn):
+        await seed_config(conn)
+        cid = extraction_config_id("Youth_Voice")
+        # back to the config as it was before this release: the category-update version 2 active, no version 3
+        await conn.execute("DELETE FROM config_version WHERE config_id = $1::uuid AND version = 3", cid)
+        await conn.execute("UPDATE config_version SET is_active = (version = 2) WHERE config_id = $1::uuid", cid)
+        await conn.execute(setup, cid)
+        await seed_config(conn)
+        assert [(v[0], v[1]) for v in await _versions(conn, cid)] == expected
+    _run(body)
+
+
+@pytest.mark.parametrize("config_type", ["state_list", "district_list"])
+def test_a_config_that_calls_a_list_fails_clearly_without_it(config_type):
+    async def body(conn):
+        await seed_config(conn)
+        await conn.execute("UPDATE config_version SET is_active = FALSE WHERE config_id IN "
+                           "(SELECT id FROM config WHERE config_type = $1)", config_type)
+        with pytest.raises(ExtractionSetupError, match=config_type):
+            await load_extraction_config(conn, "mitra", "Youth_Voice", YOUTH["program_id"], "mitra")
+    _run(body)
+
+
+def test_a_state_renamed_in_one_list_only_fails_clearly():
+    async def body(conn):
+        await seed_config(conn)
+        await conn.execute(
+            "UPDATE config_version SET config = jsonb_set(config, '{states}', (config -> 'states') - 'Goa' || '{\"GOA State\": {}}') "
+            "WHERE config_id = (SELECT id FROM config WHERE config_type = 'state_list')")
+        with pytest.raises(ValueError, match="not a category of 'state': 'Goa'"):
+            await load_extraction_config(conn, "mitra", "Youth_Voice", YOUTH["program_id"], "mitra")
+    _run(body)

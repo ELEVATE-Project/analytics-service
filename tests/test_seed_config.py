@@ -1,7 +1,7 @@
 """
 Pure tests of seed_config.sql (repo root), the ONE place that seeds the leader categories, programs, `config` and
 `config_version` rows: its format (the file is parsed by tests/seed_support.py through the `-- PERSONA` and
-`-- CONFIG` marker lines), the 11 seeded configs, fixed ids, the never-overwrite / no-op-without-tenant guards in the
+`-- CONFIG` marker lines), the 13 seeded configs, fixed ids, the never-overwrite / no-op-without-tenant guards in the
 SQL text, and that every seeded config is accepted by the code that reads it. No database, no network.
 The real-Postgres counterpart (the file executed: idempotent, tenant missing, edits survive) is
 tests/test_seed_config_pg.py.
@@ -32,6 +32,7 @@ EXPECTED_BLOCKS = sorted(
     [("feedback_upload", "mitra", st) for st in ("Educator_Voice", "General_Public_Voice", "Parent_Voice", "Youth_Voice")]
     + [("feedback_upload", "google_forms", st) for st in ("General_Public_Voice", "Parent_Voice", "Youth_Voice")]
     + [("feedback_extraction", "any", st) for st in ("Educator_Voice", "General_Public_Voice", "Parent_Voice", "Youth_Voice")]
+    + [("state_list", "any", "any"), ("district_list", "any", "any")]
 )
 # the documented derivation of an extraction config's id (the header of seed_config.sql): uuid5 of this namespace and
 # "<config_type>:<session_type>"
@@ -46,6 +47,7 @@ def _statements():
     """Every statement of the file with its comment lines removed (the dollar-quoted JSON stays whole)."""
     text = re.sub(r"\$cfg\$.*?\$cfg\$", "$cfg$JSON$cfg$", SQL, flags=re.DOTALL)
     text = "\n".join(line for line in text.split("\n") if not line.startswith("--"))
+    text = re.sub(r"'(?:[^'\n]|'')*'", lambda m: m.group(0).replace(";", ","), text)      # a ; inside a literal ends nothing
     return [s.strip() for s in text.split(";") if s.strip() != ""]
 
 
@@ -71,12 +73,12 @@ def test_the_file_starts_with_a_header_comment_that_explains_it():
         assert phrase in header or phrase in SQL[:3500], phrase
 
 
-def test_there_are_exactly_11_config_blocks_and_each_marker_is_regular():
+def test_there_are_exactly_13_config_blocks_and_each_marker_is_regular():
     markers = re.findall(r"^-- CONFIG (\S+) (\S+) (\S+)$", SQL, re.M)
-    assert len(markers) == len(BLOCKS) == 11
+    assert len(markers) == len(BLOCKS) == 13
     assert sorted(markers) == EXPECTED_BLOCKS
-    assert len(set(markers)) == 11
-    # 4 Mitra upload + 3 Google Forms upload + 4 extraction
+    assert len(set(markers)) == 13
+    # 4 Mitra upload + 3 Google Forms upload + 4 extraction + state list + district list
     assert sum(1 for m in markers if m[:2] == ("feedback_upload", "mitra")) == 4
     assert sum(1 for m in markers if m[:2] == ("feedback_upload", "google_forms")) == 3
     assert sum(1 for m in markers if m[:2] == ("feedback_extraction", "any")) == 4
@@ -93,18 +95,19 @@ def test_four_persona_blocks_each_with_a_leader_category_and_a_program():
 
 def test_every_config_json_is_dollar_quoted_two_space_indented_and_stable():
     raws = re.findall(r"\$cfg\$\n(.*?)\n\$cfg\$::jsonb", SQL, re.DOTALL)
-    assert len(raws) == 16                 # 11 version-1 rows + Parent v2 + the 4 category-update extraction versions
+    assert len(raws) == 22                 # 11 version-1 rows + Parent v2 + 4 category-update + 4 district-list versions + state list + district list
     for raw in raws:
         assert json.dumps(json.loads(raw), indent=2, ensure_ascii=False) == raw      # a diff of the file stays readable
         assert raw.startswith("{\n  ")
-    assert SQL.count("$cfg$") == 32
+    assert SQL.count("$cfg$") == 44
 
 
 def test_the_file_has_no_other_dollar_quote_and_only_inserts():
-    assert re.findall(r"\$[A-Za-z_]*\$", SQL) == ["$cfg$"] * 32
+    assert re.findall(r"\$[A-Za-z_]*\$", SQL) == ["$cfg$"] * 44
     statements = _statements()
-    # +1 deactivate UPDATE +1 v2 INSERT for Parent_Voice, +4 UPDATE +4 INSERT for the category-update extraction versions
-    assert len(statements) == 1 + 4 * 2 + 11 * 2 + 2 + 4 * 2
+    # +1 deactivate UPDATE +1 v2 INSERT for Parent_Voice, +4 UPDATE +4 INSERT for the category-update extraction versions,
+    # the same for the district-list versions, state list (2) and district list (2)
+    assert len(statements) == 1 + 4 * 2 + 11 * 2 + 2 + 4 * 2 + 4 * 2 + 2 * 2
     for statement in statements:
         assert statement.startswith(("INSERT INTO ", "UPDATE config_version")), statement[:60]
 
@@ -135,7 +138,7 @@ def test_the_tenant_insert_never_touches_an_existing_tenant_and_every_other_inse
             assert "EXISTS (SELECT 1 FROM tenant WHERE code = 'mitra')" in statement
         elif statement.startswith("INSERT INTO config "):
             assert "EXISTS (SELECT 1 FROM tenant WHERE code = 'mitra')" in statement
-            assert "EXISTS (SELECT 1 FROM programs WHERE id = " in statement
+            assert "EXISTS (SELECT 1 FROM programs WHERE id = " in statement or "_list', NULL, 'mitra'" in statement
         elif statement.startswith("INSERT INTO config_version"):
             m = re.search(r"SELECT '([0-9a-f-]{36})'::uuid, (\d+), TRUE", statement)
             config_id, version = m.group(1), int(m.group(2))
@@ -170,8 +173,8 @@ def test_every_id_is_a_fixed_distinct_uuid_and_the_config_rows_agree_with_their_
             block["type_in_row"], block["source_in_row"], block["session_type_in_row"])
         assert block["tenant_code"] == "mitra"
         assert block["created_by"] == "seed" and block["change_note"] != ""
-        assert block["config"]["session_type"] == block["session_type"]
-    assert len(ids) == 19 and len(set(ids)) == 19
+        assert block["config"].get("session_type", "any") == block["session_type"]
+    assert len(ids) == 21 and len(set(ids)) == 21
     for value in ids:
         assert str(uuid.UUID(value)) == value
 
@@ -186,9 +189,9 @@ def test_each_config_belongs_to_the_program_of_its_persona_and_is_unique_per_sou
     program_of = {p["session_type"]: p["program_id"] for p in PERSONAS.values()}
     keys = set()
     for block in BLOCKS:
-        assert block["program_id"] == program_of[block["session_type"]]
+        assert block["program_id"] == program_of.get(block["session_type"])      # the two lists have no program
         keys.add((block["config_source"], block["config_type"], block["program_id"], block["session_type"]))
-    assert len(keys) == 11                                    # the partial unique index of schema.sql would accept all
+    assert len(keys) == 13                                    # the partial unique index of schema.sql would accept all
 
 
 def test_mitra_rows_record_the_bot_informationally_and_the_other_sources_have_none():

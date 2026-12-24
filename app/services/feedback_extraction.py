@@ -28,6 +28,8 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from app.services.feedback_extraction_constants import (
+    CONFIG_TYPE_DISTRICT_LIST,
+    CONFIG_TYPE_STATE_LIST,
     STAGE_METADATA_EXTRACTION,
     STAGE_PII_MASKING,
     DEFAULT_MAX_BOT_MESSAGE_CHARS,
@@ -176,6 +178,8 @@ class FieldSpec:
         """The value of this field when it does not apply (versions / applies_when): its own label, else 'N/A'."""
         return self.not_applicable_label if self.not_applicable_label is not None else LABEL_NOT_APPLICABLE
 
+    allowed_text: Optional[str] = None  # set by state_list_config / district_list_config: the allowed values as the prompt shows them
+
     @property
     def no_answer_label(self) -> str:
         """The value of this field when the question applies but has no answer: its own label, else 'Not answered'."""
@@ -232,9 +236,11 @@ class ExtractionConfig:
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 _TOP_KEYS = {"schema_version", "persona", "session_type", "source_note", "fields", "pii", "llm", "prompt_name",
              "prompt_variables", "limits", "placeholders", "copy_to_submission"}
+# Field keys that call a list of the config table by its name -> the config_type of that list.
+LIST_KEYS = {"state_list_config": CONFIG_TYPE_STATE_LIST, "district_list_config": CONFIG_TYPE_DISTRICT_LIST}
 _FIELD_KEYS = {"name", "kind", "description", "categories", "guidance", "provisional", "min", "max", "sensitive",
                "store_raw", "multi", "aliases", "bands", "versions", "applies_when", "not_answered_label", "combines",
-               "allowed_by", "not_applicable_label"}
+               "allowed_by", "not_applicable_label", *LIST_KEYS}
 _LLM_KEYS = {"model", "max_tokens", "timeout_seconds"}
 _PII_KEYS = {"types", "min_digit_run", "min_digit_run_short_groups", "url_tlds", "mask_before_call", "masking_prompt_name",
              "extraction_text"}
@@ -565,8 +571,58 @@ def _parse_allowed_by(raw: Any, earlier: List[FieldSpec], categories: Tuple[str,
     return referenced.name, parsed
 
 
-def parse_extraction_config(raw: Any) -> ExtractionConfig:
-    """Validates a config_version.config JSON (a dict or its JSON text) and returns it parsed. Never defaults silently."""
+def place_list_names(raw: Any) -> Dict[str, str]:
+    """{name of a list config: its config_type} of every list the fields of a raw extraction config call."""
+    fields = raw.get("fields") if isinstance(raw, dict) else None
+    return {item[key]: config_type for item in (fields if isinstance(fields, list) else []) if isinstance(item, dict)
+            for key, config_type in LIST_KEYS.items() if isinstance(item.get(key), str)}
+
+
+def _with_other_names(name: str, other_names: Mapping[str, List[str]]) -> str:
+    return f"{name} [{', '.join(other_names[name])}]" if name in other_names else name
+
+
+def _with_place_list(item: Mapping[str, Any], key: str, lists: Mapping[str, Any], earlier: List[FieldSpec],
+                     where: str) -> Tuple[Dict[str, Any], str]:
+    """
+    (the field with the names of the list it calls in place of `key`, the allowed values as the prompt shows them). The other
+    names become `aliases`, and a district is `allowed_by` its state. Everything is sorted: Postgres does not keep the
+    order of the keys of a JSON object, and the prompt must be the same text every time.
+    """
+    categories = item.get("categories")
+    if item.get("kind") != KIND_CATEGORY or item.get("multi") or not isinstance(categories, list) or categories.count(key) != 1:
+        raise ExtractionConfigError(f'{where}.{key} needs a single-value category field with "{key}" once in its categories')
+    if item[key] not in lists:
+        raise ExtractionConfigError(f"{where}.{key}: the list {item[key]!r} was not loaded")
+    before, after = categories[:categories.index(key)], categories[categories.index(key) + 1:]
+    states = sorted(lists[item[key]]["states"].items())
+    if key == "state_list_config":
+        names = [state for state, _ in states]
+        aliases = {state: place["other_names"] for state, place in states if place.get("other_names")}
+        text = "(state [other names]) " + "; ".join(_with_other_names(state, aliases) for state in names)
+        return {**item, "categories": [*before, *names, *after], "aliases": aliases}, "; ".join([*before, text, *after])
+    names = list(dict.fromkeys(district for _, place in states for district in place["districts"]))
+    official = {_norm(name) for name in names}
+    aliases, shown = {}, []
+    for state, place in states:
+        other_names: Dict[str, List[str]] = {}
+        for other, district in sorted(place.get("other_names", {}).items()):
+            other_names.setdefault(district, []).append(other)
+            if _norm(other) not in official:        # 'Aurangabad' is a district of Bihar and an old name in Maharashtra
+                aliases.setdefault(district, []).append(other)
+        shown.append(f"{state}: " + ", ".join(_with_other_names(district, other_names) for district in place["districts"]))
+    allowed_by = {"field": next((f.name for f in earlier if f.allowed_text is not None), None),
+                  "values": {state: [*before, *place["districts"], *after] for state, place in states}}
+    text = "(state: its districts [other names]) " + "; ".join(shown)
+    return ({**item, "categories": [*before, *names, *after], "aliases": aliases, "allowed_by": allowed_by},
+            "; ".join([*before, text, *after]))
+
+
+def parse_extraction_config(raw: Any, lists: Optional[Mapping[str, Any]] = None) -> ExtractionConfig:
+    """
+    Validates a config_version.config JSON (a dict or its JSON text) and returns it parsed. Never defaults silently.
+    `lists` holds the state / district lists the config calls (see `place_list_names`), by their config name.
+    """
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
@@ -609,6 +665,10 @@ def parse_extraction_config(raw: Any) -> ExtractionConfig:
         unknown = sorted(set(item) - _FIELD_KEYS)
         if len(unknown) > 0:
             raise ExtractionConfigError(f"{where} has unknown key(s): {unknown}")
+        allowed_text: Optional[str] = None
+        for key in LIST_KEYS:
+            if key in item:
+                item, allowed_text = _with_place_list(item, key, lists or {}, fields, where)
         name = item.get("name")
         if not isinstance(name, str) or _NAME_RE.match(name) is None:
             raise ExtractionConfigError(f"{where}.name must match {_NAME_RE.pattern}")
@@ -652,6 +712,8 @@ def parse_extraction_config(raw: Any) -> ExtractionConfig:
             for cat in cats:
                 if not _is_text(cat) or cat != cat.strip():
                     raise ExtractionConfigError(f"{where}.categories must be non-empty strings without surrounding spaces")
+                if cat in LIST_KEYS:
+                    raise ExtractionConfigError(f"{where}.categories has {cat!r}, but the field does not call that list")
                 if _norm(cat) in seen_keys:
                     raise ExtractionConfigError(f"{where}.categories has a duplicate value (case-insensitive)")
                 if _norm(cat) in _ENGINE_LABEL_KEYS:
@@ -733,7 +795,7 @@ def parse_extraction_config(raw: Any) -> ExtractionConfig:
         fields.append(FieldSpec(name, kind, item["description"].strip(), categories, guidance, provisional,
                                 min_value, max_value, sensitive, store_raw, multi, aliases, bands, versions,
                                 applies_when, not_answered_label, applies_if_answered, combines, allowed_by,
-                                not_applicable_label))
+                                not_applicable_label, allowed_text))
 
     pii_types: Tuple[str, ...] = PII_TYPES
     pii_descriptions: Dict[str, str] = {}
@@ -1286,8 +1348,8 @@ def _render_fields(config: ExtractionConfig) -> str:
             how = ("choose one or more allowed values and return them as a JSON list" if spec.multi
                    else "choose exactly one allowed value")
             lines.append(f"{number}. {spec.name} ({how}): {spec.description}")
-            lines.append("   Allowed values: " + "; ".join(spec.categories))
-            if spec.allowed_by is not None:
+            lines.append("   Allowed values: " + (spec.allowed_text or "; ".join(spec.categories)))
+            if spec.allowed_by is not None and spec.allowed_text is None:
                 earlier, per_value = spec.allowed_by
                 lines.append(f"   Allowed values for each {earlier}: " + " | ".join(
                     f"{value}: " + "; ".join(allowed) for value, allowed in per_value.items()))
