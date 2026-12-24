@@ -29,7 +29,11 @@ YOUTH = next(name for name, p in PERSONAS.items() if p["session_type"] == "Youth
 
 def test_group_key_ignores_case_and_spaces():
     assert script.group_key(" Bihar ", "West Champaran") == script.group_key("bihar", "west champaran ")
-    assert script.group_key(None, None) == " | "
+    assert script.group_key(None, None) == script.group_key("", " ")
+
+
+def test_group_key_keeps_the_two_answers_apart():
+    assert script.group_key("Bihar | Karnataka", "Bengaluru Urban") != script.group_key("Bihar", "Karnataka | Bengaluru Urban")
 
 
 def _ans(state, district, confidence=None, justification=None, state_status="extracted", district_status="extracted"):
@@ -189,8 +193,8 @@ def test_apply_keeps_the_config_version_and_prompt():
     assert "config_version_id" not in script.SET_VALUE and "prompt_version_id" not in script.SET_VALUE
 
 
-def _plan(sid, old, new):
-    return {"session_id": sid, "old_state": old[0], "old_district": old[1],
+def _plan(sid, old, new, raw=(None, None)):
+    return {"session_id": sid, "raw_state": raw[0], "raw_district": raw[1], "old_state": old[0], "old_district": old[1],
             "new_state": new[0], "new_district": new[1]}
 
 
@@ -223,6 +227,14 @@ def test_what_to_write_only_changed_values_of_untouched_sessions():
     assert writes == {"state": [("b", "Odisha", None, None, None), ("e", "Odisha", None, None, None)],
                       "district": [("a", "Unmapped", None, None, None)]}
     assert counts == {"sessions_to_write": 3, "already_applied": 1, "changed_since_dry_run": 1}
+
+
+def test_a_session_whose_raw_words_changed_is_not_written():
+    plan = [_plan("a", ("Bihar", "Unmapped"), ("Bihar", "Patna"), raw=("Bihar", "Patnaa"))]
+    current = {("a", "state"): {"value": "Bihar", "raw_value": "Bihar"},
+               ("a", "district"): {"value": "Unmapped", "raw_value": "near river"}}
+    writes, counts = script.what_to_write(plan, current)
+    assert writes == {"state": [], "district": []} and counts["changed_since_dry_run"] == 1
 
 
 def test_confidence_is_rounded_to_two_places():

@@ -10,7 +10,7 @@ Backfill the state and district of feedback sessions stored before the official 
    with --use-llm, reads each group once (up to 2 tries) with the active Youth_Voice extraction config and its prompt,
    as new sessions are read. It writes the plan (old and new values) to --log-dir and nothing to the database.
 2. --apply: in one transaction, writes the plan to feedback_extracted_data and submissions. A session whose values
-   changed since the dry run is skipped. raw_value, config_version_id and prompt_version_id stay as they are.
+   or raw words changed since the dry run is skipped. raw_value, config_version_id and prompt_version_id stay as they are.
 
 Connects with DATABASE_URL directly (not the application's startup, which can reset a development database).
 """
@@ -48,7 +48,7 @@ FIND_BAD = """
 WITH official AS (
   SELECT s.key AS state, d AS district
   FROM config_version cv
-  JOIN config c ON c.id = cv.config_id AND c.name = 'district_list' AND cv.is_active
+  JOIN config c ON c.id = cv.config_id AND c.name = 'district_list' AND c.tenant_code = $1 AND cv.is_active
   CROSS JOIN jsonb_each(cv.config->'states') s
   CROSS JOIN jsonb_array_elements_text(s.value->'districts') d
 ),
@@ -116,7 +116,7 @@ class Rules(NamedTuple):
 
 
 def group_key(raw_state: Optional[str], raw_district: Optional[str]) -> str:
-    return f"{(raw_state or '').strip().lower()} | {(raw_district or '').strip().lower()}"
+    return json.dumps([(raw_state or "").strip().lower(), (raw_district or "").strip().lower()], ensure_ascii=False)
 
 
 def reading_of(result: ExtractionResult) -> Reading:
@@ -262,18 +262,21 @@ async def prepare(con, tenant: str, use_llm: bool, limit: Optional[int], model: 
 
 def what_to_write(plan: List[dict], current: Dict[Tuple[str, str], dict]) -> Tuple[Dict[str, List[tuple]], Dict[str, int]]:
     """
-    Which rows --apply writes. current = {(session_id, field): {"value", ...}} as the database holds them now.
-    A session is written only when both its rows still hold the plan's old values; a field whose row does not exist
+    Which rows --apply writes. current = {(session_id, field): {"value", "raw_value"}} as the database holds them now.
+    A session is written only when both its rows still hold the plan's old values and raw words; a field whose row does not exist
     is not written. Returns ({field: [(session_id, new value, status, justification, confidence)]}, counts).
     """
     writes: Dict[str, List[tuple]] = {"state": [], "district": []}
     counts = {"sessions_to_write": 0, "already_applied": 0, "changed_since_dry_run": 0}
     for p in plan:
-        now = {f: (current.get((p["session_id"], f)) or {}).get("value") for f in ("state", "district")}
+        rows = {f: current.get((p["session_id"], f)) or {} for f in ("state", "district")}
+        now = {f: row.get("value") for f, row in rows.items()}
+        raw = {f: row.get("raw_value") for f, row in rows.items()}
         if now == {"state": p["new_state"], "district": p["new_district"]}:
             counts["already_applied"] += 1
             continue
-        if now != {"state": p["old_state"], "district": p["old_district"]}:
+        if (now != {"state": p["old_state"], "district": p["old_district"]}
+                or raw != {"state": p["raw_state"], "district": p["raw_district"]}):
             counts["changed_since_dry_run"] += 1
             continue
         wrote = False
@@ -313,8 +316,12 @@ async def apply(con, tenant: str, plan_path: Path) -> Dict[str, object]:
     plan = data["sessions"]
     ids = [p["session_id"] for p in plan]
     async with con.transaction():
+        # the live extraction save locks submissions first too, so the two can not deadlock
+        await con.execute(
+            "SELECT 1 FROM submissions WHERE tenant_code = $1 AND session_id = ANY($2::text[]) "
+            "ORDER BY submission_id FOR NO KEY UPDATE", tenant, ids)
         rows = await con.fetch(
-            """SELECT s.session_id, f.field_name, f.value
+            """SELECT s.session_id, f.field_name, f.value, f.raw_value
                FROM feedback_extracted_data f JOIN submissions s USING (submission_id, tenant_code)
                WHERE f.tenant_code = $1 AND s.session_id = ANY($2::text[]) AND f.field_name IN ('state', 'district')
                FOR UPDATE OF f""", tenant, ids)
