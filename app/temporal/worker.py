@@ -12,6 +12,7 @@ from app.temporal.workflows import (
     BatchProcessingWorkflow,
     MigrationWorkflow,
     TriggerBulkRetryWorkflow,
+    FeedbackMetadataReextractionWorkflow,
 )
 from app.temporal.activities import (
     update_status_activity,
@@ -25,7 +26,10 @@ from app.temporal.thematic_activity import thematic_classification_activity
 from app.temporal.environment_activity import environment_detection_activity
 from app.temporal.story_rating_activity import story_rating_activity
 from app.temporal.statement_category_activity import statement_category_activity
-from app.temporal.feedback_extraction_activity import feedback_metadata_extraction_activity
+from app.temporal.feedback_extraction_activity import (
+    feedback_metadata_extraction_activity,
+    feedback_metadata_reextraction_activity,
+)
 logger = logging.getLogger("analytics_service.temporal.worker")
 
 async def start_worker():
@@ -75,6 +79,7 @@ async def start_worker():
         BatchProcessingWorkflow,
         MigrationWorkflow,
         TriggerBulkRetryWorkflow,
+        FeedbackMetadataReextractionWorkflow,
     ]
     activities = [
         pii_and_abusive_language_detection_activity,
@@ -84,6 +89,7 @@ async def start_worker():
         story_rating_activity,
         statement_category_activity,
         feedback_metadata_extraction_activity,
+        feedback_metadata_reextraction_activity,
         update_status_activity,
         fetch_pending_submissions_activity,
         run_migration_activity,

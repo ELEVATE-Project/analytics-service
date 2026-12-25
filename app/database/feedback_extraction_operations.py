@@ -327,6 +327,7 @@ async def save_extraction(
     extra_llm_logs: Sequence[Mapping[str, Any]] = (),
     responses: Optional[Mapping[str, str]] = None,
     config: Optional[ExtractionConfig] = None,
+    metadata_only: bool = False,
 ) -> None:
     """
     ONE transaction: lock the submissions row, then the feedback_submissions row (the order of the ingest path,
@@ -342,7 +343,14 @@ async def save_extraction(
     system; what an export may contain is decided by its query). The whole `extraction`
     object is replaced by a re-run, so older responses never linger. session_type / questionnaire_version are not copied
     into the rows.
+
+    `metadata_only` (a reprocess that made the extraction call alone, no masking call): the field rows, the llm log and
+    the submissions geography columns are written as above, but pii_detected, abusive_language and what the last full
+    run stored under meta_data.extraction (pii_types, masking, responses.masking) are LEFT AS THEY ARE: only the ids,
+    run_at and responses.extraction are replaced, and `metadata_reextracted_at` records the reprocess.
     """
+    if metadata_only and (masking is not None or len(extra_llm_logs) > 0):
+        raise ValueError("a metadata-only save stores no masking result")
     names = [f.field_name for f in result.fields]
     justifications = [f.justification for f in result.fields]
     value_lists = [json.dumps(list(f.value_list)) for f in result.fields]
@@ -431,18 +439,37 @@ async def save_extraction(
             """,
             submission_id, tenant_code, names,
         )
-        await conn.execute(
-            """
-            UPDATE feedback_submissions
-            SET pii_detected = $3,
-                abusive_language = $5,
-                meta_data = COALESCE(meta_data, '{}'::jsonb) || jsonb_build_object('extraction', $4::jsonb),
-                updated_at = now()
-            WHERE submission_id = $1 AND tenant_code = $2
-            """,
-            submission_id, tenant_code, result.pii_detected, json.dumps(extraction_meta),
-            None if masking is None else bool(masking.get("abusive_language")),
-        )
+        if metadata_only:
+            # Merge into the stored `extraction` object instead of replacing it: the PII findings of the last full run
+            # (pii_types, masking, responses.masking) and the two flags stay as they were.
+            ids = {k: extraction_meta[k] for k in ("config_version_id", "prompt_version_id", "run_at")}
+            ids["metadata_reextracted_at"] = run_at.isoformat()
+            new_responses = {k: v for k, v in kept_responses.items() if k == "extraction"}
+            await conn.execute(
+                """
+                UPDATE feedback_submissions
+                SET meta_data = COALESCE(meta_data, '{}'::jsonb) || jsonb_build_object('extraction',
+                        COALESCE(meta_data->'extraction', '{}'::jsonb) || $3::jsonb
+                        || jsonb_build_object('responses',
+                               COALESCE(meta_data->'extraction'->'responses', '{}'::jsonb) || $4::jsonb)),
+                    updated_at = now()
+                WHERE submission_id = $1 AND tenant_code = $2
+                """,
+                submission_id, tenant_code, json.dumps(ids), json.dumps(new_responses),
+            )
+        else:
+            await conn.execute(
+                """
+                UPDATE feedback_submissions
+                SET pii_detected = $3,
+                    abusive_language = $5,
+                    meta_data = COALESCE(meta_data, '{}'::jsonb) || jsonb_build_object('extraction', $4::jsonb),
+                    updated_at = now()
+                WHERE submission_id = $1 AND tenant_code = $2
+                """,
+                submission_id, tenant_code, result.pii_detected, json.dumps(extraction_meta),
+                None if masking is None else bool(masking.get("abusive_language")),
+            )
         if config is not None and len(config.submission_columns) > 0:
             # Same transaction as the extraction: the platform-facing columns never disagree with the extracted rows.
             # Column names come from the fixed whitelist inside submission_geography, never from the config text.
@@ -665,6 +692,33 @@ class SubmissionOutcome:
     stages: List[Dict[str, Any]] = field(default_factory=list)  # what each LLM stage did, see StageTracker
 
 
+def outcome_summary(outcome: SubmissionOutcome) -> Dict[str, Any]:
+    """
+    A JSON-safe summary of one extraction, for a caller on the other side of Temporal (the metadata reprocess): what
+    tools/run_feedback_extraction.py aggregates. It is kept in the workflow's history, so a free-text value (the
+    respondent's own words, a district name) is replaced by a short hash: still countable as distinct, never readable.
+    Category labels come from the config and integers (an age) are numbers, so both are kept.
+    """
+    from app.services.feedback_extraction import KIND_INTEGER
+
+    def safe(kind: Optional[str], value: Any) -> Any:
+        if value is None or kind == KIND_CATEGORY or kind == KIND_INTEGER:
+            return value
+        # free text and any other kind: countable, not readable
+        return "h:" + hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:16]
+
+    run = outcome.run
+    prompt_tokens, completion_tokens, _ = split_llm_usage(run.usage if run.llm_called else {})
+    return {
+        "llm_called": run.llm_called,
+        "skip_reason": run.skip_reason,
+        "tokens": {"prompt": prompt_tokens, "completion": completion_tokens},
+        "masking_called": run.masking is not None,
+        "fields": [{"name": f.field_name, "kind": outcome.field_kinds.get(f.field_name), "status": f.status,
+                    "value": safe(outcome.field_kinds.get(f.field_name), f.value)} for f in run.result.fields],
+    }
+
+
 async def extract_submission(
     pool,
     submission_id: str,
@@ -676,6 +730,7 @@ async def extract_submission(
     mark_processing: bool = False,
     activity_budget_seconds: Optional[int] = None,
     on_stage: Optional[Callable[[List[Dict[str, Any]]], None]] = None,
+    skip_masking: bool = False,
 ) -> SubmissionOutcome:
     """
     Extracts the metadata of one stored feedback session.
@@ -699,6 +754,9 @@ async def extract_submission(
     stage change; the final list is `SubmissionOutcome.stages`, and `exc.stages` of an error raised after the calls
     began. The complete answers of the calls are stored with the session, flagged ones included (an export query decides what may leave), and the answer of a
     call that was not usable is kept, cut, in its failed llm log.
+    `skip_masking` (the metadata reprocess): the masking prompt is neither loaded nor called, whatever the config's
+    pii.masking_prompt_name says; only the extraction call is made, and the write leaves the session's PII flags and
+    stored masking results untouched (save_extraction metadata_only).
     """
     if llm_function is None:
         from app.services.llm import llm_chat_completion
@@ -713,7 +771,7 @@ async def extract_submission(
         inputs = await load_submission_inputs(conn, submission_id, tenant_code)
         config: ExtractionConfig = inputs["config_row"]["config"]
         prompt = await load_prompt_for_config(conn, config)
-        masking_name = config.pii_policy.masking_prompt_name
+        masking_name = None if skip_masking else config.pii_policy.masking_prompt_name
         masking_prompt = None if masking_name is None else await load_prompt_by_name(
             conn, masking_name, PII_MASKING_ANALYSIS_TYPE)
     llm = resolve_llm_settings(config, overrides)
@@ -760,7 +818,7 @@ async def extract_submission(
     try:
         run = await asyncio.to_thread(
             extract, inputs["rows"], config, prompt["system_prompt"], prompt["user_prompt"], make_call("extraction"),
-            inputs["closing_keys"], masking_step, tracker.update, inputs["questionnaire_version"],
+            inputs["closing_keys"], masking_step, tracker.update, inputs["questionnaire_version"], skip_masking,
         )
     except Exception as exc:
         exc.stages = tracker.stages
@@ -807,7 +865,7 @@ async def extract_submission(
                     masking=masking_stored, extra_llm_logs=() if masking_log is None else (masking_log,),
                     responses={"masking": None if run.masking is None else run.masking.response,
                                "extraction": run.response},
-                    config=config,
+                    config=config, metadata_only=skip_masking,
                 )
             except StaleExtractionError as exc:
                 stale = exc

@@ -1883,7 +1883,7 @@ SELECT '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid, 2, TRUE, $cfg$
   "schema_version": 1,
   "persona": "Youth",
   "session_type": "Youth_Voice",
-  "source_note": "Fields are the DOTS metadata columns of the persona. The category lists are the data team's finalised lists (1MV dashboard requirements sheet) in the engine's normalised spellings; Not answered and N/A are written by the engine and are not listed. Fields with `versions` exist in those questionnaire versions only (N/A otherwise); a field with `applies_when` is N/A unless the earlier field holds one of the listed values; `multi` fields may hold several categories. Sensitive fields are filled only when the respondent states them explicitly. A field with `not_answered_label` stores that label (Not specified) instead of Not answered when the question is skipped.",
+  "source_note": "Fields are the DOTS metadata columns of the persona. The category lists are the data team's finalised lists (1MV dashboard requirements sheet) in the engine's normalised spellings; Not answered and N/A are written by the engine and are not listed. Fields with `versions` exist in those questionnaire versions only (N/A otherwise); a field with `applies_when` is N/A unless the earlier field holds one of the listed values; `multi` fields may hold several categories. Sensitive fields are filled only when the respondent states them explicitly. A field with `not_answered_label` stores that label (Not specified) instead of Not answered when the question is skipped. A field with `not_applicable_label` stores that label (Not specified) instead of N/A when the question does not apply (the status stays not_applicable).",
   "prompt_name": "Feedback Metadata Extraction - Youth",
   "fields": [
     {
@@ -2161,7 +2161,8 @@ SELECT '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid, 2, TRUE, $cfg$
             "Self-employed"
           ]
         ]
-      }
+      },
+      "not_applicable_label": "Not specified"
     },
     {
       "name": "education_level",
@@ -2195,7 +2196,8 @@ SELECT '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid, 2, TRUE, $cfg$
           "Neither studying nor working"
         ]
       },
-      "not_answered_label": "Not specified"
+      "not_answered_label": "Not specified",
+      "not_applicable_label": "Not specified"
     },
     {
       "name": "course_details",
@@ -2302,7 +2304,8 @@ SELECT '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid, 2, TRUE, $cfg$
             "Not specified"
           ]
         }
-      }
+      },
+      "not_applicable_label": "Not specified"
     },
     {
       "name": "institution_type",
@@ -2313,19 +2316,24 @@ SELECT '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid, 2, TRUE, $cfg$
         "Private",
         "Government-aided",
         "Others",
-        "Not sure",
-        "Prefer not to say",
-        "Invalid response"
+        "Not specified"
       ],
       "guidance": {
         "Government": "government, govt or public (state-run school or institution)",
         "Private": "private school or institution",
         "Others": "any institution beyond the listed ones: home schooling, international, open schooling",
-        "Not sure": "the respondent says they are not sure of the institution type or do not know",
-        "Prefer not to say": "the respondent explicitly says they do not want to share it (a skipped question or no answer is null, not this)",
-        "Invalid response": "a given answer that is gibberish or has nothing to do with the question",
-        "Government-aided": "an aided school or institution (privately run, funded by the government)"
-      }
+        "Government-aided": "an aided school or institution (privately run, funded by the government)",
+        "Not specified": "the respondent is not sure or does not know, says they do not want to share it (prefer not to say), or the answer is gibberish or irrelevant to the question (a skipped question or no answer is null; the engine stores it as Not specified)"
+      },
+      "aliases": {
+        "Not specified": [
+          "Not sure",
+          "Prefer not to say",
+          "Invalid response"
+        ]
+      },
+      "not_answered_label": "Not specified",
+      "not_applicable_label": "Not specified"
     },
     {
       "name": "monthly_household_income",
@@ -2501,7 +2509,7 @@ SELECT '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid, 2, TRUE, $cfg$
     "district": "district"
   }
 }
-$cfg$::jsonb, 'seed', 'Category update: current_activity_status (one value, Studying and working, a Studying + Working list is Studying and working), education_level (undergraduate and postgraduate split, a bare dropout is Not specified), course_details (per-level streams, checked against education_level), institution_type (a college answer maps to its type), age (largest valid age 150) - one Not specified value for prefer not to say, invalid, not sure and not answered'
+$cfg$::jsonb, 'seed', 'Category update: current_activity_status (one value, Studying and working, a Studying + Working list is Studying and working), education_level (undergraduate and postgraduate split, a bare dropout is Not specified), course_details (per-level streams, checked against education_level), institution_type (a college answer maps to its type), age (largest valid age 150) - one Not specified value for prefer not to say, invalid, not sure and not answered - Not specified also replaces N/A (not_applicable_label) for current_activity_status, education_level, course_details and institution_type, and institution_type folds Not sure, Prefer not to say and Invalid response into Not specified'
 WHERE EXISTS (SELECT 1 FROM config WHERE id = '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid)
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '09e1cd04-4605-54e5-a535-8e21218bb05c'::uuid AND version = 2)
 ON CONFLICT (config_id, version) DO NOTHING;
@@ -3440,7 +3448,7 @@ SELECT '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid, 3, TRUE, $cfg$
   "schema_version": 1,
   "persona": "Parent",
   "session_type": "Parent_Voice",
-  "source_note": "Fields are the DOTS metadata columns of the persona. The category lists are the data team's finalised lists (1MV dashboard requirements sheet) in the engine's normalised spellings; Not answered and N/A are written by the engine and are not listed. Fields with `versions` exist in those questionnaire versions only (N/A otherwise); a field with `applies_when` is N/A unless the earlier field holds one of the listed values; `multi` fields may hold several categories. Sensitive fields are filled only when the respondent states them explicitly. A field with `not_answered_label` stores that label (Not specified) instead of Not answered when the question is skipped.",
+  "source_note": "Fields are the DOTS metadata columns of the persona. The category lists are the data team's finalised lists (1MV dashboard requirements sheet) in the engine's normalised spellings; Not answered and N/A are written by the engine and are not listed. Fields with `versions` exist in those questionnaire versions only (N/A otherwise); a field with `applies_when` is N/A unless the earlier field holds one of the listed values; `multi` fields may hold several categories. Sensitive fields are filled only when the respondent states them explicitly. A field with `not_answered_label` stores that label (Not specified) instead of Not answered when the question is skipped. A field with `not_applicable_label` stores that label (Not specified) instead of N/A when the question does not apply (the status stays not_applicable).",
   "prompt_name": "Feedback Metadata Extraction - Parent",
   "fields": [
     {
@@ -3666,7 +3674,8 @@ SELECT '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid, 3, TRUE, $cfg$
         "Guardian": "the respondent says they are the guardian, or names any other family relation (aunt, uncle, grandmother ...), or says 'parent' or 'parents' without saying which one",
         "Not specified": "gibberish or irrelevant, or the respondent prefers not to say (a skipped question or no answer is null; the engine stores it as Not specified)"
       },
-      "not_answered_label": "Not specified"
+      "not_answered_label": "Not specified",
+      "not_applicable_label": "Not specified"
     },
     {
       "name": "school_type",
@@ -3687,7 +3696,8 @@ SELECT '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid, 3, TRUE, $cfg$
         "Not specified": "gibberish or irrelevant, the respondent is not sure of the type or does not know, or prefers not to say (a skipped question or no answer is null; the engine stores it as Not specified)"
       },
       "multi": true,
-      "not_answered_label": "Not specified"
+      "not_answered_label": "Not specified",
+      "not_applicable_label": "Not specified"
     },
     {
       "name": "parent_education",
@@ -3719,10 +3729,8 @@ SELECT '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid, 3, TRUE, $cfg$
         "Postgraduate",
         "Skill programs",
         "Others",
-        "Prefer not to say",
-        "Invalid response",
-        "Unsure / don't know",
-        "Did not go to school"
+        "Did not go to school",
+        "Not specified"
       ],
       "guidance": {
         "Pre-primary": "nursery, LKG, UKG, kindergarten and other pre-primary education",
@@ -3733,11 +3741,18 @@ SELECT '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid, 3, TRUE, $cfg$
         "Postgraduate": "a master's degree (MA, MCom, MSc, MBA ...)",
         "Skill programs": "ITI, polytechnic (a polytechnic diploma included), vocational programmes",
         "Others": "a valid education category that is none of these, such as home schooling, alternative education, doctoral programmes (PhD), professional certificate courses",
-        "Prefer not to say": "the respondent explicitly says they do not want to share it (a skipped question or no answer is null, not this)",
-        "Invalid response": "a given answer that is gibberish or has nothing to do with the question",
-        "Unsure / don't know": "the respondent says they are unsure of the grade or do not know",
-        "Did not go to school": "never went to school"
-      }
+        "Did not go to school": "never went to school",
+        "Not specified": "the respondent says they do not want to share it (prefer not to say), is unsure of their own level or does not know, or the answer is gibberish or irrelevant to the question (a skipped question or no answer is null; the engine stores it as Not specified). Never went to school is Did not go to school, not this"
+      },
+      "aliases": {
+        "Not specified": [
+          "Prefer not to say",
+          "Invalid response",
+          "Unsure / don't know"
+        ]
+      },
+      "not_answered_label": "Not specified",
+      "not_applicable_label": "Not specified"
     }
   ],
   "pii": {
@@ -3843,7 +3858,7 @@ SELECT '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid, 3, TRUE, $cfg$
     "district": "district"
   }
 }
-$cfg$::jsonb, 'seed', 'Category update: respondent_relationship (relatives and parent are Guardian), school_type (Government-aided), parent_education_level (Undergraduate and Postgraduate split), child_grade removed - one Not specified value for prefer not to say, invalid, not sure and not answered'
+$cfg$::jsonb, 'seed', 'Category update: respondent_relationship (relatives and parent are Guardian), school_type (Government-aided), parent_education_level (Undergraduate and Postgraduate split), child_grade removed - one Not specified value for prefer not to say, invalid, not sure and not answered - parent_education_level folds Prefer not to say, Invalid response, Unsure / don''t know and Not answered into one Not specified (Did not go to school stays its own value) - respondent_relationship and school_type also store Not specified instead of N/A (not_applicable_label)'
 WHERE EXISTS (SELECT 1 FROM config WHERE id = '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid)
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '973cd290-fbe9-5e02-9eba-861804e5f91d'::uuid AND version = 3)
 ON CONFLICT (config_id, version) DO NOTHING;
@@ -4232,7 +4247,7 @@ SELECT '880879eb-a540-53ea-bb7e-074743fa7d87'::uuid, 2, TRUE, $cfg$
   "schema_version": 1,
   "persona": "General Public",
   "session_type": "General_Public_Voice",
-  "source_note": "Fields are the DOTS metadata columns of the persona. The category lists are the data team's finalised lists (1MV dashboard requirements sheet) in the engine's normalised spellings; Not answered and N/A are written by the engine and are not listed. Fields with `versions` exist in those questionnaire versions only (N/A otherwise); a field with `applies_when` is N/A unless the earlier field holds one of the listed values; `multi` fields may hold several categories. Sensitive fields are filled only when the respondent states them explicitly. A field with `not_answered_label` stores that label (Not specified) instead of Not answered when the question is skipped.",
+  "source_note": "Fields are the DOTS metadata columns of the persona. The category lists are the data team's finalised lists (1MV dashboard requirements sheet) in the engine's normalised spellings; Not answered and N/A are written by the engine and are not listed. Fields with `versions` exist in those questionnaire versions only (N/A otherwise); a field with `applies_when` is N/A unless the earlier field holds one of the listed values; `multi` fields may hold several categories. Sensitive fields are filled only when the respondent states them explicitly. A field with `not_answered_label` stores that label (Not specified) instead of Not answered when the question is skipped. A field with `not_applicable_label` stores that label (Not specified) instead of N/A when the question does not apply (the status stays not_applicable).",
   "prompt_name": "Feedback Metadata Extraction - General Public",
   "fields": [
     {
@@ -4457,7 +4472,8 @@ SELECT '880879eb-a540-53ea-bb7e-074743fa7d87'::uuid, 2, TRUE, $cfg$
         "Not currently working": "between jobs, looking for work, unemployed, studying",
         "Not specified": "the respondent says they do not want to share it; some information but not enough to identify an occupation status ('I do something'); gibberish, nonsensical or irrelevant (a skipped question or no answer is null; the engine stores it as Not specified)"
       },
-      "not_answered_label": "Not specified"
+      "not_answered_label": "Not specified",
+      "not_applicable_label": "Not specified"
     }
   ],
   "pii": {
@@ -4563,7 +4579,7 @@ SELECT '880879eb-a540-53ea-bb7e-074743fa7d87'::uuid, 2, TRUE, $cfg$
     "district": "district"
   }
 }
-$cfg$::jsonb, 'seed', 'Category update: occupation (occupation status instead of sector), age (largest valid age 150) - one Not specified value for prefer not to say, invalid, not sure and not answered'
+$cfg$::jsonb, 'seed', 'Category update: occupation (occupation status instead of sector), age (largest valid age 150) - one Not specified value for prefer not to say, invalid, not sure and not answered - occupation also stores Not specified instead of N/A (not_applicable_label)'
 WHERE EXISTS (SELECT 1 FROM config WHERE id = '880879eb-a540-53ea-bb7e-074743fa7d87'::uuid)
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '880879eb-a540-53ea-bb7e-074743fa7d87'::uuid AND version = 2)
 ON CONFLICT (config_id, version) DO NOTHING;
@@ -4915,7 +4931,7 @@ SELECT '1e8f69f1-2626-58dc-a0e8-786edcfc58fe'::uuid, 2, TRUE, $cfg$
   "schema_version": 1,
   "persona": "Educator",
   "session_type": "Educator_Voice",
-  "source_note": "Fields are the DOTS metadata columns of the persona. The category lists are the data team's finalised lists (1MV dashboard requirements sheet) in the engine's normalised spellings; Not answered and N/A are written by the engine and are not listed. Fields with `versions` exist in those questionnaire versions only (N/A otherwise); a field with `applies_when` is N/A unless the earlier field holds one of the listed values; `multi` fields may hold several categories. Sensitive fields are filled only when the respondent states them explicitly. A field with `not_answered_label` stores that label (Not specified) instead of Not answered when the question is skipped.",
+  "source_note": "Fields are the DOTS metadata columns of the persona. The category lists are the data team's finalised lists (1MV dashboard requirements sheet) in the engine's normalised spellings; Not answered and N/A are written by the engine and are not listed. Fields with `versions` exist in those questionnaire versions only (N/A otherwise); a field with `applies_when` is N/A unless the earlier field holds one of the listed values; `multi` fields may hold several categories. Sensitive fields are filled only when the respondent states them explicitly. A field with `not_answered_label` stores that label (Not specified) instead of Not answered when the question is skipped. A field with `not_applicable_label` stores that label (Not specified) instead of N/A when the question does not apply (the status stays not_applicable).",
   "prompt_name": "Feedback Metadata Extraction - Educator",
   "fields": [
     {
@@ -5076,7 +5092,7 @@ SELECT '1e8f69f1-2626-58dc-a0e8-786edcfc58fe'::uuid, 2, TRUE, $cfg$
     {
       "name": "institution_type",
       "kind": "category",
-      "description": "The type of institution the respondent teaches at, as answered to the bot's institution question.",
+      "description": "The type of institution the respondent teaches at, as answered to the bot's institution question. An international school or a board (CBSE, ICSE, state board), home schooling and open schooling are Others. An answer about a college is valid and maps to its type (a government college is Government). One value only.",
       "categories": [
         "Government",
         "Private",
@@ -5088,10 +5104,11 @@ SELECT '1e8f69f1-2626-58dc-a0e8-786edcfc58fe'::uuid, 2, TRUE, $cfg$
         "Government": "government, govt or public (state-run school or institution)",
         "Private": "private school or institution",
         "Government-aided": "an aided school or institution (privately run, funded by the government)",
-        "Others": "anything outside the above, for example home schooling, international or open schooling",
+        "Others": "anything outside the above, for example home schooling, an international school, a board (CBSE, ICSE, state board) or open schooling",
         "Not specified": "gibberish or irrelevant, the respondent is not sure of the type or does not know, or prefers not to say (a skipped question or no answer is null; the engine stores it as Not specified)"
       },
-      "not_answered_label": "Not specified"
+      "not_answered_label": "Not specified",
+      "not_applicable_label": "Not specified"
     },
     {
       "name": "teaching_level",
@@ -5227,7 +5244,7 @@ SELECT '1e8f69f1-2626-58dc-a0e8-786edcfc58fe'::uuid, 2, TRUE, $cfg$
     "district": "district"
   }
 }
-$cfg$::jsonb, 'seed', 'Category update: institution_type (Government-aided) - one Not specified value for prefer not to say, invalid, not sure and not answered'
+$cfg$::jsonb, 'seed', 'Category update: institution_type (Government-aided) - one Not specified value for prefer not to say, invalid, not sure and not answered - institution_type: a board is Others, a college answer maps to its type, and Not specified instead of N/A (not_applicable_label)'
 WHERE EXISTS (SELECT 1 FROM config WHERE id = '1e8f69f1-2626-58dc-a0e8-786edcfc58fe'::uuid)
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '1e8f69f1-2626-58dc-a0e8-786edcfc58fe'::uuid AND version = 2)
 ON CONFLICT (config_id, version) DO NOTHING;

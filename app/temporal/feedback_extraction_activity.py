@@ -11,6 +11,7 @@ from app.database.feedback_extraction_operations import (
     StaleExtractionError,
     _safe_error_text,
     extract_submission,
+    outcome_summary,
 )
 from app.services.feedback_extraction import ExtractionConfigError, ExtractionOutputError, PromptRenderError
 from app.services.feedback_extraction_constants import ANALYSIS_TYPE
@@ -79,6 +80,26 @@ def _failed_stage(exc: BaseException) -> Optional[str]:
     return next((s.get("name") for s in reversed(stages) if isinstance(s, dict) and s.get("status") == "failed"), None)
 
 
+def _raise_classified(exc: BaseException, submission_id: str) -> None:
+    """
+    Logs a failed extraction by type only and raises it again: as a NON-retryable ApplicationError when retrying cannot
+    fix it (no second and third paid attempt), its text naming the stage that failed and its details carrying the stage
+    list (both visible in the Temporal UI); otherwise unchanged, for Temporal's retry policy. Never the message of an
+    extraction error at INFO or above beyond its type: it is built without respondent text, but the provider's error
+    body is not ours to repeat.
+    """
+    failed_stage = _failed_stage(exc)
+    logger.error("Feedback metadata extraction failed for submission %s%s: %s", submission_id,
+                 "" if failed_stage is None else f" in stage {failed_stage}", type(exc).__name__)
+    non_retryable = classify_failure(exc, _attempt())
+    if non_retryable is not None:
+        stages = getattr(exc, "stages", None)
+        text = non_retryable.message if failed_stage is None else f"{non_retryable.message} (stage: {failed_stage})"
+        raise ApplicationError(text, {"stages": stages} if isinstance(stages, list) else {},
+                               type=non_retryable.type, non_retryable=True) from None
+    raise exc
+
+
 def _attempt() -> int:
     try:
         return int(activity.info().attempt)
@@ -129,21 +150,8 @@ async def feedback_metadata_extraction_activity(params: Dict[str, Any]) -> Dict[
             on_stage=_report_stages,
         )
     except Exception as exc:
-        # Never the message of an extraction error at INFO or above beyond its type: it is built without
-        # respondent text, but the provider's error body is not ours to repeat.
-        failed_stage = _failed_stage(exc)
-        logger.error("Feedback metadata extraction failed for submission %s%s: %s", submission_id,
-                     "" if failed_stage is None else f" in stage {failed_stage}", type(exc).__name__)
         # The workflow's own exception handler marks the step and the submission failed once this propagates.
-        # A failure that retrying cannot fix is raised as non-retryable: no second and third paid attempt. Its text
-        # names the stage that failed and its details carry the stage list (both visible in the Temporal UI).
-        non_retryable = classify_failure(exc, _attempt())
-        if non_retryable is not None:
-            stages = getattr(exc, "stages", None)
-            text = non_retryable.message if failed_stage is None else f"{non_retryable.message} (stage: {failed_stage})"
-            raise ApplicationError(text, {"stages": stages} if isinstance(stages, list) else {},
-                                   type=non_retryable.type, non_retryable=True) from None
-        raise
+        _raise_classified(exc, submission_id)
 
     result = outcome.run.result
     return {
@@ -154,3 +162,37 @@ async def feedback_metadata_extraction_activity(params: Dict[str, Any]) -> Dict[
         # One entry per LLM stage (pii_masking when configured, then metadata_extraction): status, seconds, tokens.
         "stages": outcome.stages,
     }
+
+
+@activity.defn
+async def feedback_metadata_reextraction_activity(params: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Temporal activity of FeedbackMetadataReextractionWorkflow (migrate-scripts/reprocess_feedback_extraction.py):
+    the metadata extraction of one stored feedback session AGAIN, with the active config and prompt, and nothing else.
+
+    No feedback_pii_and_abusive_language_detection call is made, whatever the config's pii.masking_prompt_name says
+    (extract_submission skip_masking): the field rows, the extraction llm log and the submissions geography columns are
+    rewritten, while pii_detected, abusive_language and the stored masking results stay as the last full run left them.
+    The submission's status is not touched (no 'processing'): a reprocess must never leave a finished session
+    looking unfinished.
+
+    params: submission_id, tenant_code, dry_run (True: call the LLM, write nothing) and the optional overrides
+    llm_model / max_tokens / llm_timeout_seconds. Returns the outcome_summary the reprocess aggregates, plus the stages.
+    """
+    submission_id = params["submission_id"]
+    tenant_code = params["tenant_code"]
+    overrides = {
+        "llm_model": params.get("llm_model"),
+        "max_tokens": params.get("max_tokens"),
+        "llm_timeout_seconds": params.get("llm_timeout_seconds"),
+    }
+    try:
+        outcome = await extract_submission(
+            db.pool, submission_id, tenant_code,
+            llm_overrides=overrides, write=not bool(params.get("dry_run")), mark_processing=False,
+            activity_budget_seconds=_activity_budget_seconds(),
+            on_stage=_report_stages, skip_masking=True,
+        )
+    except Exception as exc:
+        _raise_classified(exc, submission_id)
+    return {"status": "success", "summary": outcome_summary(outcome), "stages": outcome.stages}

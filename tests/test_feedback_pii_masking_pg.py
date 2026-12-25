@@ -342,3 +342,42 @@ def test_a_masking_call_that_uses_up_the_budget_makes_the_step_retryable_and_the
         assert [(l["analysis_type"], l["status"]) for l in await _logs(conn, sid)] == [
             ("feedback_pii_and_abusive_language_detection", "success")]
     _run(body)
+
+
+def test_a_metadata_only_rerun_makes_no_masking_call_and_keeps_the_stored_pii_flags_and_masking():
+    """skip_masking (the metadata reprocess): one extraction call, new field rows, the PII findings left as they were."""
+    async def body(conn, pool):
+        sid = await _session(conn)
+        await extract_submission(pool, sid, "mitra", llm_function=Fake(
+            masking=lambda pairs: json.dumps({k: {"masked_text": "<PERSON>" if p["answer"] == NAME_WORDS
+                                                  else p["answer"], "pii_found": [{"type": "PERSON"}]
+                                                  if p["answer"] == NAME_WORDS else [],
+                                                  "abusive_language": p["answer"] == SCHOOL_WORDS,
+                                                  "abusive_spans": []} for k, p in pairs.items()})))
+        before = await conn.fetchrow("SELECT pii_detected, abusive_language FROM feedback_submissions "
+                                     "WHERE submission_id = $1", sid)
+        _, meta_before = await _meta(conn, sid)
+        assert before["pii_detected"] is True and before["abusive_language"] is True
+
+        rerun = Fake(extraction=json.dumps(
+            {"fields": {"district": {"value": "Bengaluru", "raw": "blr", "confidence": 0.8}}}))
+        await extract_submission(pool, sid, "mitra", llm_function=rerun, skip_masking=True)
+
+        assert len(rerun.prompts) == 1 and MASKING_MARK not in rerun.prompts[0]
+        after = await conn.fetchrow("SELECT pii_detected, abusive_language FROM feedback_submissions "
+                                    "WHERE submission_id = $1", sid)
+        assert (after["pii_detected"], after["abusive_language"]) == (True, True)
+        _, meta_after = await _meta(conn, sid)
+        extraction = meta_after["extraction"]
+        assert extraction["masking"] == meta_before["extraction"]["masking"]
+        assert extraction["pii_types"] == meta_before["extraction"]["pii_types"]
+        assert extraction["responses"]["masking"] == meta_before["extraction"]["responses"]["masking"]
+        assert extraction["responses"]["extraction"] != meta_before["extraction"]["responses"]["extraction"]
+        assert "metadata_reextracted_at" in extraction
+        value = await conn.fetchval("SELECT value FROM feedback_extracted_data WHERE submission_id = $1 "
+                                    "AND field_name = 'district'", sid)
+        assert value == "Bengaluru"
+        logs = await _logs(conn, sid)
+        assert [l["analysis_type"] for l in logs].count("feedback_pii_and_abusive_language_detection") == 1
+        assert [l["analysis_type"] for l in logs].count("feedback_metadata_extraction") == 2
+    _run(body)

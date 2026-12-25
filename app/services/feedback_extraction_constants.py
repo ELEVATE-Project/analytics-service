@@ -90,6 +90,11 @@ DEFAULT_MAX_BOT_MESSAGE_CHARS = 4000
 DEFAULT_MAX_CONVERSATION_CHARS = 200000
 DEFAULT_MAX_VALUE_CHARS = 120   # a normalised free-text value (a place name) longer than this is not trusted
 DEFAULT_MAX_RAW_CHARS = 500
+# Speech-to-text loops ('हाँ हाँ हाँ ...' hundreds of times) are collapsed before any model call: a word or phrase of up
+# to MAX_REPEAT_PHRASE_WORDS words said more than REPEAT_KEEP times in a row is kept REPEAT_KEEP times. The stored
+# feedbacks rows are not changed; only the text the model sees.
+MAX_REPEAT_PHRASE_WORDS = 4
+REPEAT_KEEP = 2
 # Bounds of the config values (a config outside them is rejected when it is loaded).
 LIMIT_BOUNDS: Dict[str, Tuple[int, int]] = {
     "max_respondent_message_chars": (100, 1000000),

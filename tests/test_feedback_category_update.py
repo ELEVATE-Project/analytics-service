@@ -132,8 +132,8 @@ def _fields(raw):
     return {f["name"]: f for f in raw["fields"]}
 
 
-UPDATED = {"Youth_Voice": (2, ["current_activity_status", "education_level", "course_details"]),
-        "Parent_Voice": (3, ["respondent_relationship", "school_type"]),
+UPDATED = {"Youth_Voice": (2, ["current_activity_status", "education_level", "course_details", "institution_type"]),
+        "Parent_Voice": (3, ["respondent_relationship", "school_type", "parent_education_level"]),
         "General_Public_Voice": (2, ["occupation"]),
         "Educator_Voice": (2, ["institution_type"])}
 DROPPED = {"Parent_Voice": {"child_grade"}}      # product removed the Children by Class/Grade metric
@@ -183,10 +183,15 @@ def test_parent_general_public_and_educator_lists_follow_the_doc():
     parent = _fields(_updated_config("Parent_Voice")[1])
     assert parent["respondent_relationship"]["categories"] == ["Mother", "Father", "Guardian", NS]
     assert parent["school_type"]["categories"] == ["Government", "Private", "Government-aided", "Others", NS]
-    assert _fields(_updated_config("General_Public_Voice")[1])["occupation"]["categories"] == [
-        "Working", "Self-employed", "Homemaker", "Not currently working", NS]
-    assert _fields(_updated_config("Educator_Voice")[1])["institution_type"]["categories"] == [
-        "Government", "Private", "Government-aided", "Others", NS]
+    occupation = _fields(_updated_config("General_Public_Voice")[1])["occupation"]
+    assert occupation["categories"] == ["Working", "Self-employed", "Homemaker", "Not currently working", NS]
+    assert occupation["not_answered_label"] == NS and occupation["not_applicable_label"] == NS
+    assert "multi" not in occupation
+    educator = _fields(_updated_config("Educator_Voice")[1])["institution_type"]
+    assert educator["categories"] == ["Government", "Private", "Government-aided", "Others", NS]
+    assert educator["not_answered_label"] == NS and educator["not_applicable_label"] == NS
+    assert "a board" in educator["description"] and "a board" in educator["guidance"]["Others"]
+    assert "a government college is Government" in educator["description"] and "multi" not in educator
 
 
 # ------------------------------------------------------------------------------------------------ dropout and multi school type
@@ -424,10 +429,30 @@ def test_seeded_youth_college_answer_is_valid_and_bare_dropout_is_not_specified(
     fields = _fields(_updated_config("Youth_Voice")[1])
     institution = fields["institution_type"]
     assert "college is valid" in institution["description"] and "Invalid response" not in institution["description"]
-    assert "college" not in institution["guidance"]["Invalid response"]
+    assert "college" not in institution["guidance"][NS]
     level = fields["education_level"]
     assert "only says they dropped out, without the course or class, is Not specified" in level["description"]
     assert "dropped out" in level["guidance"][NS]
+
+
+def test_seeded_youth_four_questions_are_not_specified_for_every_non_answer():
+    raw = _updated_config("Youth_Voice")[1]
+    fields = _fields(raw)
+    for name in ("current_activity_status", "education_level", "course_details", "institution_type"):
+        assert fields[name]["not_answered_label"] == NS and fields[name]["not_applicable_label"] == NS, name
+    institution = fields["institution_type"]
+    assert institution["categories"] == ["Government", "Private", "Government-aided", "Others", NS]
+    assert institution["aliases"] == {NS: ["Not sure", "Prefer not to say", "Invalid response"]}
+    config = fx.parse_extraction_config(raw)
+    # a session that ended before these questions: Not specified everywhere, the status still tells skipped from not applicable
+    asked = fx.parse_model_response(_answer(config), config, require_pii=False)
+    result = {f.field_name: (f.value, f.status) for f in fx.complete_result(config, None, asked).fields}
+    assert result["current_activity_status"] == (NS, "not_provided")
+    assert result["education_level"] == (NS, "not_applicable") and result["course_details"] == (NS, "not_applicable")
+    assert result["institution_type"] == (NS, "not_provided")
+    # an old label given by the model is stored as Not specified
+    asked = fx.parse_model_response(_answer(config, institution_type=("Prefer not to say", "x")), config, require_pii=False)
+    assert {f.field_name: f.value for f in asked.fields}["institution_type"] == NS
 
 
 def test_seeded_age_accepts_up_to_150():
@@ -444,10 +469,24 @@ def test_seeded_parent_education_level_splits_degrees_and_child_grade_is_gone():
     assert "child_grade" not in fields
     assert fields["parent_education_level"]["categories"] == [
         "Pre-primary", "Primary (classes 1-5)", "Middle (classes 6-8)", "High school (classes 9-12)", "Undergraduate",
-        "Postgraduate", "Skill programs", "Others", "Prefer not to say", "Invalid response", "Unsure / don't know",
-        "Did not go to school"]
+        "Postgraduate", "Skill programs", "Others", "Did not go to school", NS]
     guidance = fields["parent_education_level"]["guidance"]
     assert "diploma" in guidance["Skill programs"] and "doctoral" in guidance["Others"]
+
+
+def test_seeded_parent_education_level_is_not_specified_for_every_non_answer():
+    raw = _updated_config("Parent_Voice")[1]
+    for name in ("respondent_relationship", "school_type", "parent_education_level"):
+        assert _fields(raw)[name]["not_answered_label"] == NS and _fields(raw)[name]["not_applicable_label"] == NS, name
+    field = _fields(raw)["parent_education_level"]
+    assert field["aliases"] == {NS: ["Prefer not to say", "Invalid response", "Unsure / don't know"]}
+    assert "multi" not in field and "dropped out of a BA completed class 12: High school" in field["description"]
+    config = fx.parse_extraction_config(raw)
+    assert _one(config, "parent_education_level", None, raw=None) == (NS, "not_provided", (NS,))
+    for old in ("Invalid response", "Prefer not to say", "Unsure / don't know"):       # an old label from the model
+        assert _one(config, "parent_education_level", old, raw="x")[0] == NS, old
+    assert _one(config, "parent_education_level", "Did not go to school", raw="never went")[:2] == (
+        "Did not go to school", "extracted")
 
 
 def _v3_prompt(name):

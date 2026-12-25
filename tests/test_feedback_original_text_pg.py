@@ -136,7 +136,9 @@ def test_a_session_skipped_for_size_is_not_answered_everywhere_and_makes_no_call
         event["data"]["messages"] = [
             {"sequence": 1, "questionKey": "Q", "isFollowUp": False, "message": "Your district?", "translatedMessage": None,
              "messageAt": None, "parentSequence": None},
-            {"sequence": 2, "questionKey": "Q", "isFollowUp": False, "message": "word " * 5000, "translatedMessage": None,
+            # distinct words: a repeated one ("word " * 5000) is collapsed to two by collapse_repeats and never hits the limit
+            {"sequence": 2, "questionKey": "Q", "isFollowUp": False,
+             "message": " ".join(f"word{i}" for i in range(5000)), "translatedMessage": None,
              "messageAt": None, "parentSequence": 1}]
         await insert_or_update_submission(conn, event)
         await _config(conn)

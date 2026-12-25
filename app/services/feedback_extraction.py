@@ -66,6 +66,7 @@ from app.services.feedback_extraction_constants import (
     MAX_PLACEHOLDERS,
     MAX_PROMPT_VARIABLE_CHARS,
     MAX_PROMPT_VARIABLES,
+    MAX_REPEAT_PHRASE_WORDS,
     MAX_URL_TLDS,
     PII_DIGIT_RUN_BOUNDS,
     PII_TYPE_DESCRIPTIONS,
@@ -74,6 +75,7 @@ from app.services.feedback_extraction_constants import (
     MULTI_VALUE_SEPARATOR,
     STATUS_EXTRACTED,
     STATUS_NOT_APPLICABLE,
+    REPEAT_KEEP,
     UNMAPPED_LABELS,
     STATUS_NOT_PROVIDED,
     STATUS_UNMAPPED,
@@ -166,6 +168,13 @@ class FieldSpec:
     allowed_by: Optional[Tuple[str, Dict[str, Tuple[str, ...]]]] = None
                                       # (earlier field, its value -> the categories of this field allowed with it): any other
                                       # value of this field is unmapped (course_details per education_level)
+    not_applicable_label: Optional[str] = None  # category fields only: one of its categories, written instead of 'N/A' when
+                                                # the field does not apply (the status stays not_applicable)
+
+    @property
+    def not_applicable_value(self) -> str:
+        """The value of this field when it does not apply (versions / applies_when): its own label, else 'N/A'."""
+        return self.not_applicable_label if self.not_applicable_label is not None else LABEL_NOT_APPLICABLE
 
     @property
     def no_answer_label(self) -> str:
@@ -225,7 +234,7 @@ _TOP_KEYS = {"schema_version", "persona", "session_type", "source_note", "fields
              "prompt_variables", "limits", "placeholders", "copy_to_submission"}
 _FIELD_KEYS = {"name", "kind", "description", "categories", "guidance", "provisional", "min", "max", "sensitive",
                "store_raw", "multi", "aliases", "bands", "versions", "applies_when", "not_answered_label", "combines",
-               "allowed_by"}
+               "allowed_by", "not_applicable_label"}
 _LLM_KEYS = {"model", "max_tokens", "timeout_seconds"}
 _PII_KEYS = {"types", "min_digit_run", "min_digit_run_short_groups", "url_tlds", "mask_before_call", "masking_prompt_name",
              "extraction_text"}
@@ -703,6 +712,14 @@ def parse_extraction_config(raw: Any) -> ExtractionConfig:
                 raise ExtractionConfigError(f"{where}: only a category field has a not_answered_label")
             if not isinstance(not_answered_label, str) or not_answered_label not in categories:
                 raise ExtractionConfigError(f"{where}.not_answered_label must be one of the field's categories")
+        not_applicable_label: Optional[str] = None
+        if "not_applicable_label" in item:
+            # written instead of 'N/A' (a dashboard that shows one Not specified for every non-answer); status stays not_applicable
+            not_applicable_label = item["not_applicable_label"]
+            if kind != KIND_CATEGORY:
+                raise ExtractionConfigError(f"{where}: only a category field has a not_applicable_label")
+            if not isinstance(not_applicable_label, str) or not_applicable_label not in categories:
+                raise ExtractionConfigError(f"{where}.not_applicable_label must be one of the field's categories")
         combines = None
         if "combines" in item:
             if kind != KIND_CATEGORY or multi:
@@ -715,7 +732,8 @@ def parse_extraction_config(raw: Any) -> ExtractionConfig:
             allowed_by = _parse_allowed_by(item["allowed_by"], fields, categories, where)
         fields.append(FieldSpec(name, kind, item["description"].strip(), categories, guidance, provisional,
                                 min_value, max_value, sensitive, store_raw, multi, aliases, bands, versions,
-                                applies_when, not_answered_label, applies_if_answered, combines, allowed_by))
+                                applies_when, not_answered_label, applies_if_answered, combines, allowed_by,
+                                not_applicable_label))
 
     pii_types: Tuple[str, ...] = PII_TYPES
     pii_descriptions: Dict[str, str] = {}
@@ -785,6 +803,50 @@ def _clean(value: Any) -> str:
     return _SPACE_RE.sub(" ", _CONTROL_RE.sub(" ", value)).strip()
 
 
+_WORD_OR_SPACE_RE = re.compile(r"\S+|\s+")
+
+
+def collapse_repeats(text: str, max_phrase_words: int = MAX_REPEAT_PHRASE_WORDS, keep: int = REPEAT_KEEP) -> str:
+    """
+    A word or short phrase (up to `max_phrase_words` words) said more than `keep` times in a row is kept `keep`
+    times: speech-to-text sometimes loops on one word ('हाँ हाँ हाँ ...' hundreds of times), and such an answer would
+    blow the token budget of the model calls, the masking calls most of all, since they echo every answer back.
+    Words are compared case-insensitively. The whitespace between the words that are kept (line breaks included) is
+    left as it was, so a text that has no such run comes back exactly as given.
+    """
+    if not isinstance(text, str):
+        return text
+    tokens = _WORD_OR_SPACE_RE.findall(text)
+    word_at = [k for k, token in enumerate(tokens) if not token.isspace()]
+    folded = [tokens[k].casefold() for k in word_at]
+    drop: List[Tuple[int, int]] = []   # token ranges [first, last] taken out
+    i = 0
+    while i < len(folded):
+        step = 1
+        for n in range(1, max_phrase_words + 1):
+            unit = folded[i:i + n]
+            if len(unit) < n:
+                break
+            count = 1
+            while folded[i + count * n:i + (count + 1) * n] == unit:
+                count += 1
+            if count > keep:
+                # from just after the last kept word to the last word of the run; the space after the run stays
+                drop.append((word_at[i + n * keep - 1] + 1, word_at[i + n * count - 1]))
+                step = n * count
+                break
+        i += step
+    if not drop:
+        return text
+    out: List[str] = []
+    k = 0
+    for first, last in drop:
+        out.extend(tokens[k:first])
+        k = last + 1
+    out.extend(tokens[k:])
+    return "".join(out)
+
+
 def _cap_bot(text: str, limit: int) -> str:
     """Bot messages are the questionnaire's own text and carry no respondent PII: a very long one is cut."""
     if len(text) > limit:
@@ -820,6 +882,8 @@ def build_conversation(rows: Sequence[Mapping[str, Any]], closing_keys: Sequence
             text = _cap_bot(english if len(english) > 0 else message, limits.max_bot_message_chars)
             role = ROLE_BOT
         else:
+            message = collapse_repeats(message)
+            english = collapse_repeats(english)
             if (len(message) > limits.max_respondent_message_chars
                     or len(english) > limits.max_respondent_message_chars):
                 oversized = True
@@ -1371,8 +1435,12 @@ def oversized_result(config: ExtractionConfig) -> ExtractionResult:
 
 
 def not_applicable_result(spec: FieldSpec, why: str) -> FieldResult:
-    """A field that does not apply: the value is 'N/A', the status not_applicable, and the justification says why (no respondent text)."""
-    return FieldResult(spec.name, LABEL_NOT_APPLICABLE, None, STATUS_NOT_APPLICABLE, None, why, (LABEL_NOT_APPLICABLE,))
+    """
+    A field that does not apply: the value is 'N/A' (or the field's not_applicable_label), the status not_applicable, and
+    the justification says why (no respondent text).
+    """
+    label = spec.not_applicable_value
+    return FieldResult(spec.name, label, None, STATUS_NOT_APPLICABLE, None, why, (label,))
 
 
 def complete_result(config: ExtractionConfig, version: Optional[str], asked: ExtractionResult) -> ExtractionResult:
@@ -1899,6 +1967,7 @@ def extract(
     masking: Optional[Any] = None,
     progress: Optional[Callable[[str, str, Optional[Mapping[str, Any]]], None]] = None,
     questionnaire_version: Optional[str] = None,
+    metadata_only: bool = False,
 ) -> ExtractionRun:
     """
     Conversation -> prompt -> `call_llm(prompt)` -> validated result. `call_llm` returns (answer text, usage dict).
@@ -1936,7 +2005,14 @@ def extract(
     never receives text, and an error in it is not allowed to disturb the extraction. A call whose answer cannot be
     used raises with the answer attached as `exc.response` (for a failure log); a successful run carries the answers
     in `run.response` and `run.masking.response`.
+
+    `metadata_only` (a reprocess of the fields alone) makes the extraction call only: `masking` must be None, a
+    fields-only prompt is accepted without a masking step, and the model's answer need not hold a `pii` object. The
+    run's PII flag then comes from the local check alone; the caller does not store it (see save_extraction).
     """
+    if metadata_only and masking is not None:
+        raise ValueError("a metadata-only extraction makes no masking call: pass masking=None")
+
     def note(stage: str, status: str, usage: Optional[Mapping[str, Any]] = None) -> None:
         if progress is not None:
             try:
@@ -2001,7 +2077,7 @@ def extract(
     extraction_conversation = original if config.pii_policy.extraction_text == EXTRACTION_TEXT_ORIGINAL else conversation
     try:
         prompt = render_prompt(system_template, user_template, config, extraction_conversation)
-        if masking is None and "{{pii_types}}" not in system_template:
+        if masking is None and not metadata_only and "{{pii_types}}" not in system_template:
             raise ExtractionConfigError(
                 "a fields-only extraction prompt (without {{pii_types}}) requires a masking step"
             )
@@ -2013,7 +2089,7 @@ def extract(
             raise
         usage = usage if isinstance(usage, dict) else {}
         try:
-            result = parse_model_response(answer, config, require_pii=(masking is None))
+            result = parse_model_response(answer, config, require_pii=(masking is None and not metadata_only))
         except ExtractionOutputError as exc:
             exc.usage = usage
             exc.response = answer

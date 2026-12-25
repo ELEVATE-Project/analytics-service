@@ -8,6 +8,7 @@ from app.config import settings
 from app.services.llm import default_model
 from app.database.db import db
 from app.database.operations import insert_llm_log, get_submission_type_and_payload
+from app.services.feedback_extraction import collapse_repeats
 
 logger = logging.getLogger("analytics_service.temporal.activities")
 
@@ -115,11 +116,14 @@ async def pii_and_abusive_language_detection_activity(params: Dict[str, Any]) ->
             db_col = map_column_to_db_col(col, sub_type)
             raw_value = payload.get(db_col) or ""
             parsed_list = _parse_statement_list(raw_value)
+            # Speech-to-text loops ('हाँ हाँ हाँ ...') are collapsed before the call: the model echoes every
+            # value back as masked_text, so one looped answer would overrun max_tokens and break the JSON.
             if parsed_list is not None:
+                parsed_list = [collapse_repeats(s) for s in parsed_list]
                 column_statements[col] = parsed_list
                 input_text_dict[col] = parsed_list
             else:
-                input_text_dict[col] = raw_value
+                input_text_dict[col] = collapse_repeats(raw_value)
 
         user_prompt = user_prompt_tmpl.replace("{{text}}", json.dumps(input_text_dict, ensure_ascii=False))
 
