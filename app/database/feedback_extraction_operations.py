@@ -39,6 +39,7 @@ from app.services.feedback_extraction import (
     ExtractionRun,
     extract,
     parse_extraction_config,
+    place_list_names,
     submission_geography,
 )
 from app.services.feedback_extraction_constants import (
@@ -190,6 +191,28 @@ async def load_prompt_for_config(conn, config: ExtractionConfig) -> Dict[str, An
     return await load_prompt_by_name(conn, config.prompt_name)
 
 
+async def load_place_lists(conn, tenant_code: str, names: Mapping[str, str]) -> Dict[str, Any]:
+    """
+    The active state / district lists an extraction config calls: `names` is {config name: config_type}. Raises when
+    one is missing (a config that calls a list cannot run without it).
+    """
+    if len(names) == 0:
+        return {}
+    rows = await conn.fetch(
+        """
+        SELECT c.name, c.config_type, cv.config
+        FROM config c
+        JOIN config_version cv ON cv.config_id = c.id AND cv.is_active
+        WHERE c.tenant_code = $1 AND c.name = ANY($2::text[]) AND c.config_type = ANY($3::text[])
+        """,
+        tenant_code, list(names), list(set(names.values())))
+    found = {row["name"]: _as_json(row["config"]) for row in rows if names[row["name"]] == row["config_type"]}
+    for name, config_type in names.items():
+        if name not in found:
+            raise ExtractionSetupError(f"No active {config_type} config named {name!r} for tenant {tenant_code!r}.")
+    return found
+
+
 async def load_extraction_config(conn, tenant_code: str, session_type: str, program_id: Any, source: str) -> Dict[str, Any]:
     """
     The active version of the extraction config of a session: config_type 'feedback_extraction', the session's
@@ -217,7 +240,8 @@ async def load_extraction_config(conn, tenant_code: str, session_type: str, prog
             f"No active {CONFIG_TYPE_FEEDBACK_EXTRACTION} config for session_type {session_type!r} in the session's "
             f"program (tenant {tenant_code!r}); create one for that program (or a program-less default)."
         )
-    config = parse_extraction_config(_as_json(row["config"]))
+    raw = _as_json(row["config"])
+    config = parse_extraction_config(raw, await load_place_lists(conn, tenant_code, place_list_names(raw)))
     if config.session_type != session_type:
         raise ExtractionSetupError(
             f"extraction config version {row['id']} is for session_type {config.session_type!r}, "

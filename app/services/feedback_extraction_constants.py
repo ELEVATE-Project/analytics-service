@@ -37,6 +37,8 @@ MAX_JUSTIFICATION_CHARS = 300
 FAILED_RESPONSE_MAX_CHARS = 4000
 
 CONFIG_TYPE_FEEDBACK_EXTRACTION = "feedback_extraction"
+CONFIG_TYPE_STATE_LIST = "state_list"         # one per tenant: the official states and their other names
+CONFIG_TYPE_DISTRICT_LIST = "district_list"   # one per tenant: the official districts of every state and their other names
 CONFIG_SOURCE_ANY = "any"
 EXTRACTION_CONFIG_SCHEMA_VERSION = 1
 
@@ -57,10 +59,11 @@ LABEL_INVALID = "Invalid response"       # gibberish or irrelevant to the questi
 LABEL_OTHERS = "Others"                  # a valid answer that is not one of the listed categories
 LABEL_UNMAPPED = "Unmapped"              # a place that does not identify one state / district
 LABEL_UNCLEAR = "Unclear"                # an answer that cannot be put in one band (a range across bands, 'thirty something')
+LABEL_OUTSIDE_INDIA = "Outside India"    # a place that is not in India
 # A model answer that names one of these is a value that needs a person's look: the status is `unmapped`, not `extracted`.
 UNMAPPED_LABELS = (LABEL_UNMAPPED, LABEL_INVALID, LABEL_UNCLEAR)
 # In a multi-value field these labels stand alone: next to a real category they are dropped (the real answer wins).
-EXCLUSIVE_LABELS = (LABEL_PREFER_NOT_TO_SAY, LABEL_INVALID, LABEL_UNCLEAR, LABEL_UNMAPPED, "Unsure / don't know", "Outside India",
+EXCLUSIVE_LABELS = (LABEL_PREFER_NOT_TO_SAY, LABEL_INVALID, LABEL_UNCLEAR, LABEL_UNMAPPED, "Unsure / don't know", LABEL_OUTSIDE_INDIA,
                     "Not specified")
 # The submissions columns an extracted field may be copied to (the column names are fixed here, never taken from a config).
 SUBMISSION_GEOGRAPHY_COLUMNS = ("state", "district")

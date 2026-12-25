@@ -28,7 +28,7 @@ from app.database.feedback_extraction_operations import (
     extract_submission,
 )
 from app.database.operations import insert_or_update_submission
-from seed_support import FEEDBACK_PROGRAM_NAME, PERSONAS, SEED_EXTRACTION_CONFIG_COUNT, extraction_config_id, extraction_config_v1, gforms_config_v1, mitra_config_v1, seed_config
+from seed_support import FEEDBACK_PROGRAM_NAME, PERSONAS, SEED_EXTRACTION_CONFIG_COUNT, extraction_config_id, extraction_config_v1, gforms_config_v1, mitra_config_v1, place_lists, seed_config
 from app.services import feedback_extraction as fx
 from app.temporal.feedback_extraction_activity import feedback_metadata_extraction_activity
 
@@ -189,12 +189,12 @@ def test_seed_writes_one_active_extraction_config_per_persona_and_never_overwrit
         assert [r["session_type"] for r in rows] == [
             "Educator_Voice", "General_Public_Voice", "Parent_Voice", "Youth_Voice"]
         for r in rows:
-            assert r["config_source"] == "any" and r["version"] == (3 if r["session_type"] == "Parent_Voice" else 2) and r["is_active"] is True
+            assert r["config_source"] == "any" and r["version"] == (4 if r["session_type"] == "Parent_Voice" else 3) and r["is_active"] is True
             assert r["bot_id"] is None
             persona = {p["session_type"]: n for n, p in PERSONAS.items()}[r["session_type"]]
             assert str(r["id"]) == extraction_config_id(r["session_type"])
             assert str(r["program_id"]) == PERSONAS[persona]["program_id"]
-            parsed = fx.parse_extraction_config(json.loads(r["cfg"]))
+            parsed = fx.parse_extraction_config(json.loads(r["cfg"]), place_lists())
             assert parsed.session_type == r["session_type"]
         # an operator edit (new active version) survives a re-seed; nothing is duplicated
         config_id = extraction_config_id("Youth_Voice")
@@ -207,7 +207,7 @@ def test_seed_writes_one_active_extraction_config_per_persona_and_never_overwrit
             config_id, json.dumps(edited))
         await seed_config(conn)
         versions = await conn.fetch("SELECT version, is_active FROM config_version WHERE config_id = $1::uuid ORDER BY version", config_id)
-        assert [(v["version"], v["is_active"]) for v in versions] == [(1, False), (2, False), (3, True)]
+        assert [(v["version"], v["is_active"]) for v in versions] == [(1, False), (2, False), (3, False), (4, True)]
         assert await conn.fetchval("SELECT count(*) FROM config WHERE config_type = 'feedback_extraction'") == SEED_EXTRACTION_CONFIG_COUNT
     _run(body, legacy=False)
 
