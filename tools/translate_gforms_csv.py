@@ -123,10 +123,13 @@ def has_latin(text: str) -> bool:
 
 
 def load_english_words() -> set:
-    p = Path("/usr/share/dict/words")
-    if not p.exists():
-        return set()
-    return {w.strip().lower() for w in p.read_text(errors="ignore").splitlines() if w.strip()}
+    """The word list of the service itself (the same file the translation step uses), so the result does not depend on the machine."""
+    import gzip
+    path = Path(__file__).resolve().parents[1] / "app" / "services" / "translation" / "data" / "english_words.txt.gz"
+    if not path.exists():
+        raise SystemExit(f"English word list not found: {path} (Romanized text cannot be told from English without it)")
+    with gzip.open(path, "rt", encoding="ascii", errors="ignore") as handle:
+        return {w.strip().lower() for w in handle if w.strip()}
 
 
 ENGLISH = load_english_words()

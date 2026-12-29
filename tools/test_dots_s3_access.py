@@ -37,8 +37,8 @@ from typing import Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_KEY_FILES = {
-    "dev": ROOT / "1MV_POC" / "dev-dots-1mv-sl_accessKeys.csv",
-    "prod": ROOT / "1MV_POC" / "prod-dots-1mv-sl_accessKeys.csv",
+    "dev": ROOT / "DOTS_AWS_keys" / "dev-dots-1mv-sl_accessKeys.csv",
+    "prod": ROOT / "DOTS_AWS_keys" / "prod-dots-1mv-sl_accessKeys.csv",
 }
 DEFAULT_REGION = "ap-south-1"
 DEFAULT_PREFIX = "access-check"
