@@ -2,7 +2,8 @@ import json
 import math
 import os
 from typing import Dict, Any, List
-from pydantic import Field, field_validator, model_validator
+from urllib.parse import urlsplit
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ALLOWED_STORAGE_PROVIDERS = {"gcp", "aws", "azure", "oci"}
@@ -138,6 +139,20 @@ class Settings(BaseSettings):
     # Opt-in debugging only: write the full prompt (DEBUG) and the provider's error body (ERROR) to the logs. The
     # prompt can hold respondents' words and the provider's error body can echo it, so this stays False in production.
     LLM_LOG_PAYLOADS: bool = Field(default=False)
+
+    # TaaS (Translation as a Service, a separate HTTP service in front of Bhashini and Google): the only service the
+    # feedback_translation step calls (the persona's `translation` block says `"service": "taas"`). TAAS_TOKEN is the
+    # calling service's bearer token (svc_...), a secret: a SecretStr, so it never shows in a repr, a log line or a validation
+    # error; read it only with .get_secret_value(). Empty URL, token or tenant is the default; a persona config that lists the
+    # step then fails the step with a safe message naming the missing variable (the other steps and personas are not affected).
+    # The timeout must be longer than TaaS's own request deadline (REQUEST_TIMEOUT_SECONDS, 120 by default);
+    # the batch size must not exceed TaaS's MAX_ITEMS_PER_REQUEST (200).
+    TAAS_URL: str = Field(default="")
+    TAAS_TOKEN: SecretStr = Field(default=SecretStr(""), repr=False)
+    TAAS_TENANT_ID: str = Field(default="")
+    TAAS_TIMEOUT_SECONDS: float = Field(default=150.0)
+    TAAS_MAX_RETRIES: int = Field(default=2)
+    TAAS_MAX_BATCH_SIZE: int = Field(default=100)
 
     # SetFit Statement Categorization
     SETFIT_MODEL_ID: str = Field(default="")
@@ -327,6 +342,54 @@ class Settings(BaseSettings):
                         f"(for example global.openai.gpt-6-luna)."
                     )
         return self
+
+    @field_validator("TAAS_URL")
+    @classmethod
+    def validate_taas_url(cls, v: str) -> str:
+        """Empty (not configured) or an http(s) URL with a host and nothing else: no credentials, query or fragment."""
+        if v == "":
+            return v
+        if v != v.strip():
+            raise ValueError("TAAS_URL must not start or end with whitespace")
+        try:
+            parts = urlsplit(v)
+            port = parts.port       # a bad port raises ValueError
+        except ValueError:
+            raise ValueError("TAAS_URL must be a valid http:// or https:// URL") from None
+        if parts.scheme.lower() not in ("http", "https") or parts.hostname is None:
+            raise ValueError("TAAS_URL must be an http:// or https:// URL with a host, for example https://taas.example.org")
+        if parts.username is not None or parts.password is not None or parts.query != "" or parts.fragment != "":
+            raise ValueError("TAAS_URL must not contain credentials, a query or a fragment")
+        del port
+        return v
+
+    @field_validator("TAAS_TENANT_ID")
+    @classmethod
+    def validate_taas_tenant_id(cls, v: str) -> str:
+        if v != v.strip():
+            raise ValueError("TAAS_TENANT_ID must not start or end with whitespace")
+        return v
+
+    @field_validator("TAAS_TIMEOUT_SECONDS")
+    @classmethod
+    def validate_taas_timeout(cls, v: float) -> float:
+        if not math.isfinite(v) or v <= 0:
+            raise ValueError("TAAS_TIMEOUT_SECONDS must be a positive number of seconds")
+        return v
+
+    @field_validator("TAAS_MAX_RETRIES")
+    @classmethod
+    def validate_taas_max_retries(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError("TAAS_MAX_RETRIES must be zero or more")
+        return v
+
+    @field_validator("TAAS_MAX_BATCH_SIZE")
+    @classmethod
+    def validate_taas_max_batch_size(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("TAAS_MAX_BATCH_SIZE must be at least 1")
+        return v
 
     @field_validator("PROCESS_CONFIG_STORY", "PROCESS_CONFIG_DISCUSSION")
     @classmethod
