@@ -1697,6 +1697,8 @@ def _map_field(spec: FieldSpec, entry: Mapping[str, Any], config: Optional[Extra
 
 
 _AMOUNT_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+# The two income options of the form are per MONTH: an answer that names another period is not one of them.
+_OTHER_PERIOD_RE = re.compile(r"\b(?:year|yearly|annual|annually|week|weekly|day|daily|lakh|lac|crore)s?\b", re.IGNORECASE)
 
 
 def _correct_gforms_option(spec: FieldSpec, result: FieldResult, config: Optional[ExtractionConfig]) -> FieldResult:
@@ -1708,6 +1710,8 @@ def _correct_gforms_option(spec: FieldSpec, result: FieldResult, config: Optiona
     if options is None or config is None or config.source != SOURCE_GOOGLE_FORMS:
         return result
     if result.value is None or _norm(result.value) != _norm(LABEL_UNCLEAR) or result.raw_value is None:
+        return result
+    if _OTHER_PERIOD_RE.search(result.raw_value) is not None:
         return result
     numbers = {float(n.replace(",", "").rstrip(".")) for n in _AMOUNT_RE.findall(result.raw_value) if n.replace(",", "") != ""}
     label = options.get((min(numbers), max(numbers))) if len(numbers) == 2 else None

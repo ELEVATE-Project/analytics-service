@@ -263,6 +263,14 @@ def test_the_one_number_and_no_number_income_options_are_left_to_the_model(raw):
     assert _income("google_forms", raw).value == "Unclear"
 
 
+@pytest.mark.parametrize("raw", [
+    "Between ₹25,000 – ₹66,000 per year", "Between ₹25,000 - ₹66,000 annually", "₹67,000 – ₹83,000 a week",
+    "Between ₹67,000 – ₹83,000 per day", "₹25,000 – ₹66,000 lakh",
+])
+def test_an_income_that_names_another_period_than_a_month_is_not_a_form_option(raw):
+    assert _income("google_forms", raw).value == "Unclear"
+
+
 def test_the_income_correction_is_for_google_forms_sessions_only():
     for source in ("mitra", None):
         field = _income(source, "Between ₹25,000 – ₹66,000 per month")
