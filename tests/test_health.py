@@ -281,3 +281,26 @@ def test_the_storage_check_reports_the_provider_and_whether_the_buckets_are_name
     assert result == {"status": "configured", "provider": "aws", "private_bucket_set": True, "public_bucket_set": False}
     monkeypatch.setattr(h.settings, "STORAGE_PRIVATE_BUCKET", "")
     assert _run(h.check_storage())["status"] == "not_configured"
+
+
+def test_a_burst_of_requests_on_a_cold_cache_runs_the_checks_once(monkeypatch):
+    called = _fakes(monkeypatch)
+
+    async def slow():
+        called.append("postgres")
+        await asyncio.sleep(0.05)
+        return {"status": "up"}
+    monkeypatch.setitem(h.CHECKS, "postgres", slow)
+
+    async def burst():
+        return await asyncio.gather(*(h.build_health_report() for _ in range(50)))
+    reports = _run(burst())
+    assert len(called) == len(h.CHECKS)               # one refresh for 50 callers, not 50
+    assert len({r["checked_at"] for r in reports}) == 1
+
+
+def test_checked_at_is_when_the_checks_ran_not_when_the_cached_answer_was_given(monkeypatch):
+    _fakes(monkeypatch)
+    first = _report()[1]["checked_at"]
+    monkeypatch.setattr(h, "datetime", SimpleNamespace(now=lambda tz=None: (_ for _ in ()).throw(AssertionError("clock read"))))
+    assert _report()[1]["checked_at"] == first        # served from the cache: the stored time, no new clock reading

@@ -217,32 +217,45 @@ def overall_status(dependencies: Dict[str, Dict[str, Any]], components: Optional
     return HEALTHY
 
 
-_cache: Optional[Tuple[float, Dict[str, Dict[str, Any]]]] = None
+# (monotonic time, wall-clock time of the checks, their results) and the refresh that is running now, if any
+_cache: Optional[Tuple[float, str, Dict[str, Dict[str, Any]]]] = None
+_refresh: Optional["asyncio.Task[Tuple[str, Dict[str, Dict[str, Any]]]]"] = None
 
 
 def clear_cache() -> None:
-    global _cache
+    global _cache, _refresh
     _cache = None
+    _refresh = None
 
 
-async def check_dependencies() -> Dict[str, Dict[str, Any]]:
+async def _run_all() -> Tuple[str, Dict[str, Dict[str, Any]]]:
     global _cache
-    now = time.monotonic()
-    if _cache is not None and now - _cache[0] < CACHE_SECONDS:
-        return _cache[1]
     names = list(CHECKS)
     results = await asyncio.gather(*(_run(CHECKS[name]) for name in names))
+    checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     dependencies = dict(zip(names, results))
-    _cache = (time.monotonic(), dependencies)
-    return dependencies
+    _cache = (time.monotonic(), checked_at, dependencies)
+    return checked_at, dependencies
+
+
+async def check_dependencies() -> Tuple[str, Dict[str, Dict[str, Any]]]:
+    """(when the checks ran, their results). One refresh at a time: callers that arrive while it runs wait for it."""
+    global _refresh
+    if _cache is not None and time.monotonic() - _cache[0] < CACHE_SECONDS:
+        return _cache[1], _cache[2]
+    loop = asyncio.get_running_loop()
+    if _refresh is None or _refresh.done() or _refresh.get_loop() is not loop:
+        _refresh = loop.create_task(_run_all())
+    # shield: a caller that gives up (its request was cancelled) must not cancel the refresh the others wait for
+    return await asyncio.shield(_refresh)
 
 
 async def build_health_report() -> Dict[str, Any]:
-    dependencies = await check_dependencies()
+    checked_at, dependencies = await check_dependencies()
     components = components_of(dependencies)
     return {
         "status": overall_status(dependencies, components),
-        "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "checked_at": checked_at,
         "components": components,
         "dependencies": dependencies,
     }
