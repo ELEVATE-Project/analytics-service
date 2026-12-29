@@ -21,8 +21,12 @@ with workflow.unsafe.imports_passed_through():
         feedback_metadata_extraction_activity,
         feedback_metadata_reextraction_activity,
     )
+    from app.temporal.feedback_translation_activity import feedback_translation_activity
     from app.services.feedback_extraction_constants import extraction_activity_timeout_seconds
-    from app.services.feedback_config_validation import FEEDBACK_PROCESS_STEP_NAMES
+    from app.services.feedback_config_validation import (
+        FEEDBACK_PROCESS_STEP_NAMES,
+        FEEDBACK_TRANSLATION_STEP,
+    )
     from app.config import settings
 
 def _failure_stages(error: BaseException) -> Optional[list]:
@@ -208,7 +212,30 @@ class ConfigDrivenProcessingWorkflow:
                     completed_steps.append("statement_category")
                     workflow.logger.info(f"Completed workflow step: '{step_name}' with status: {status_val}")
 
-                elif step_name in FEEDBACK_PROCESS_STEP_NAMES:      # the registry the config validator uses (today: the extraction step)
+                elif step_name == FEEDBACK_TRANSLATION_STEP:
+                    # Google Forms only, BEFORE the extraction step (the config validator enforces the order). One
+                    # activity: a few TaaS batches per language and method, run one after another; one hanging
+                    # call set can take about 250 s (4 attempts x 60 s + backoff) and a Romanized group makes two,
+                    # so the budget is 30 minutes, far above one LLM call. The activity does not heartbeat, so there is no
+                    # heartbeat timeout. When an answer cannot be translated the activity raises (non-retryable) and
+                    # this workflow stops here, so PII masking and extraction never see untranslated text.
+                    res = await workflow.execute_activity(
+                        feedback_translation_activity,
+                        {
+                            "submission_id": submission_id,
+                            "tenant_code": tenant_code,
+                            "analysis_type": step_name,
+                        },
+                        start_to_close_timeout=timedelta(minutes=30),
+                        retry_policy=retry_policy
+                    )
+                    status_val = res.get("status", "success") if isinstance(res, dict) else "success"
+                    steps_execution[idx]["status"] = status_val
+                    steps_execution[idx]["completed_timestamp"] = workflow.now().isoformat()
+                    completed_steps.append(step_name)
+                    workflow.logger.info(f"Completed workflow step: '{step_name}' with status: {status_val}")
+
+                elif step_name in FEEDBACK_PROCESS_STEP_NAMES:      # the registry the config validator uses (the extraction step; the translation step is handled above)
                     # The activity budget follows the effective LLM timeout (the step's llm_timeout_seconds, else the
                     # global one) plus a margin, bounded (workflow code cannot read the extraction config); the activity
                     # clamps a longer `llm.timeout_seconds` of that config to the budget and logs a warning. A step

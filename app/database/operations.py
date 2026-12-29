@@ -1905,7 +1905,8 @@ async def fetch_retryable_submissions(
     """
     Fetches retryable submissions (status = 'failed', or stuck status = 'processing'
     older than stuck_processing_min_age_minutes) using keyset pagination.
-    Only submissions with fewer than max_retry_attempts recorded retries are returned.
+    Only submissions with fewer than max_retry_attempts recorded retries are returned, and never a feedback submission
+    whose translation is 'translation_failed' (it needs a manual retry, see the Google Forms translation step).
     """
     if limit is None:
         raise ValueError("limit must be provided by the caller; do not rely on a hardcoded default.")
@@ -1933,6 +1934,13 @@ async def fetch_retryable_submissions(
               OR (updated_at, submission_id) > ($4, $5)
           )
           AND (process_status->>'retry_attempt' IS NULL OR (process_status->>'retry_attempt')::int < $6)
+          -- A Google Forms submission whose translation used up its max_attempts (meta_data.translation.status =
+          -- 'translation_failed') needs a manual retry (POST /v1/retry-step); the sweep must not loop on it.
+          AND NOT EXISTS (
+              SELECT 1 FROM feedback_submissions fs
+              WHERE fs.submission_id = submissions.submission_id AND fs.tenant_code = submissions.tenant_code
+                AND fs.meta_data->'translation'->>'status' = 'translation_failed'
+          )
         ORDER BY updated_at ASC, submission_id ASC
         LIMIT $2
         """,
