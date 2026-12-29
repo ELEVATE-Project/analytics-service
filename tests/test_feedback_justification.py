@@ -99,6 +99,14 @@ def test_the_output_format_of_the_prompt_asks_for_a_short_justification_that_doe
     assert "at most 20 words" in text and "do not quote" in text
 
 
+def test_the_output_format_asks_for_a_reason_also_when_the_respondent_did_not_answer():
+    # The instruction once ended with "null when the respondent did not answer", which the model read as "no
+    # justification for an unanswered field": a not_provided row came back with an empty justification.
+    text = fx._render_output_format(_config())
+    assert "null when the respondent did not answer" not in text
+    assert "did not answer, say so" in text and "for every field" in text
+
+
 # ------------------------------------------------------------------------------------------------ masking findings
 
 def _masking_answer(**entries):
@@ -306,10 +314,15 @@ STAGES = [{"name": STAGE_PII_MASKING, "status": "success", "seconds": 1.0},
           {"name": STAGE_METADATA_EXTRACTION, "status": "failed", "seconds": 2.0}]
 
 
+async def _no_translation_problem(pool, submission_id, tenant_code):   # CHANGED: new helper, the guard of the translation step
+    return None
+
+
 def test_the_result_lists_the_stages_and_the_heartbeat_carries_them(monkeypatch):
     from temporalio.testing import ActivityEnvironment
     config = _config()
     monkeypatch.setattr(activity_module, "db", SimpleNamespace(pool="POOL"))
+    monkeypatch.setattr(activity_module, "_translation_problem", _no_translation_problem)   # CHANGED: the translation guard needs a real pool, stubbed on the fake one
     beats = []
 
     async def fake(pool, submission_id, tenant_code, **kwargs):
@@ -354,6 +367,7 @@ def test_a_non_retryable_failure_names_the_failed_stage_and_carries_the_stage_li
     from temporalio.exceptions import ApplicationError
     from temporalio.testing import ActivityEnvironment
     monkeypatch.setattr(activity_module, "db", SimpleNamespace(pool="POOL"))
+    monkeypatch.setattr(activity_module, "_translation_problem", _no_translation_problem)   # CHANGED: the translation guard needs a real pool, stubbed on the fake one
 
     async def bad(*args, **kwargs):
         error = ops.LlmCallError("LLM call failed (RuntimeError, HTTP 401)", 401)
@@ -373,6 +387,7 @@ def test_a_failure_before_any_stage_has_no_stage_in_its_text(monkeypatch):
     from temporalio.exceptions import ApplicationError
     from temporalio.testing import ActivityEnvironment
     monkeypatch.setattr(activity_module, "db", SimpleNamespace(pool="POOL"))
+    monkeypatch.setattr(activity_module, "_translation_problem", _no_translation_problem)   # CHANGED: the translation guard needs a real pool, stubbed on the fake one
 
     async def no_config(*args, **kwargs):
         raise ops.ExtractionSetupError("No extraction config")

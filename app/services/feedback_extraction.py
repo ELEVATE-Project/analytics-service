@@ -1394,8 +1394,8 @@ def _render_pii_types(config: ExtractionConfig) -> str:
 
 JUSTIFICATION_INSTRUCTION = (
     '"justification" is one short sentence (at most 20 words) saying why you chose the value, or why you left it null '
-    'or put the answer in "raw". Describe the reasoning; do not quote the respondent\'s words. null when the '
-    "respondent did not answer.")
+    'or put the answer in "raw" (for a field the respondent did not answer, say so, for example that it was not '
+    "mentioned). Describe the reasoning; do not quote the respondent's words. Give a justification for every field.")
 
 
 def _render_output_format(config: ExtractionConfig) -> str:
