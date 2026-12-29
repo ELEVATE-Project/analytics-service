@@ -59,9 +59,8 @@ venv.bak/
 Thumbs.db
 
 # Secrets and respondent data (never commit)
-BHASHINI_TOKEN
-DOTS_AWS_keys/
-DOTS_Export/
-DOTS_Export_V1/
-1MV-V1-GF-Responses/
-1MV-V2-GF-Responses/
+*accessKeys*.csv
+.env.*
+!.env.example
+*.pem
+.vscode/
