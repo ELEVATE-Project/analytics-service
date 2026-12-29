@@ -550,7 +550,7 @@ CREATE TABLE feedback_submissions (
     language          TEXT,
     completion_status TEXT NOT NULL CHECK (completion_status IN ('COMPLETED', 'IN_PROGRESS')),
     source_ref        TEXT, -- natural key of the response; set for google_forms, NULL for mitra
-    meta_data         JSONB, -- Mitra: {"bot_id": ..., "bot_name": ...}, informational only; the metadata extraction adds an "extraction" object
+    meta_data         JSONB, -- Mitra: {"bot_id": ..., "bot_name": ...}, informational only; the metadata extraction adds an "extraction" object and the Google Forms translation step a "translation" object (per-answer kind / method / status, no text)
     pii_detected      BOOLEAN, -- whole-conversation PII flag from the feedback_metadata_extraction step: NULL = not checked yet, TRUE / FALSE = checked
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -572,9 +572,9 @@ CREATE TABLE feedbacks (
     sequence           INT NOT NULL, -- Mitra: CSV sequence + 1 (1 = synthesised first question); Google Forms: 1..n
     is_follow_up       BOOLEAN NOT NULL DEFAULT FALSE, -- bot probe / follow-up question
     question_key       TEXT, -- canonical question id (Mitra stage), shared across sources
-    parent_id          UUID REFERENCES feedbacks(id) ON DELETE CASCADE, -- answer -> its question row; NULL for questions and the closing message
-    message            TEXT NOT NULL, -- as spoken in the conversation language
-    translated_message TEXT, -- English
+    parent_id          UUID REFERENCES feedbacks(id) ON DELETE CASCADE, -- answer row (the respondent speaks) -> its question row (the bot or the form speaks); NULL for question rows and the closing message
+    message            TEXT NOT NULL, -- question row: what the bot or the form said (a form: the config's English question text); answer row: what the respondent typed or selected, exactly as given, never changed
+    translated_message TEXT, -- English text of the message when it is not English, else NULL. Mitra: the CSV translation, bot and respondent rows; Google Forms: answer rows only (feedback_translation step, through TaaS), question rows stay NULL. Written once, never overwritten
     language           TEXT,
     message_at         TIMESTAMPTZ, -- when it was said (from the CSV)
     created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),

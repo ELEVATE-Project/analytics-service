@@ -315,9 +315,9 @@ def test_wide_form_default_completion_can_only_be_completed():
 
 
 def test_the_seeded_blocks_name_their_adapter_and_carry_no_dead_keys():
-    from seed_support import seed_config_blocks
+    from seed_support import SEED_UPLOAD_CONFIG_COUNT, seed_config_blocks
     blocks = [b for b in seed_config_blocks() if b["config_type"] == "feedback_upload"]
-    assert len(blocks) == 7
+    assert len(blocks) == SEED_UPLOAD_CONFIG_COUNT   # CHANGED: was a pinned 7; the seed now has 8 upload configs (Educator Google Forms added)
     for block in blocks:
         cfg = block["config"]
         expected = {"mitra": "conversation_rows", "google_forms": "wide_form"}[block["config_source"]]
@@ -468,8 +468,10 @@ def test_childs_name_and_childs_class_no_longer_collapse():
 
 
 def test_every_seeded_and_fixture_header_normalises_exactly_as_before():
-    """The old rule (cut at the first non-ASCII character) and the new one agree on every header of the seeds."""
+    """The old rule (cut at the first non-ASCII character) and the new one agree on every ENGLISH and bilingual header
+    of the seeds (the ones that carry a Latin letter)."""
     import re
+    import unicodedata
     ws = re.compile(r"\s+")
 
     def old(h):
@@ -480,6 +482,9 @@ def test_every_seeded_and_fixture_header_normalises_exactly_as_before():
                 break
         return ws.sub(" ", text.rstrip(' /"”“')).strip()
 
+    def has_latin_letter(h):
+        return any(ch.isalpha() and unicodedata.name(ch, "").startswith("LATIN") for ch in h)
+
     from seed_support import seed_config_blocks
     headers = set()
     for block in seed_config_blocks():
@@ -487,8 +492,33 @@ def test_every_seeded_and_fixture_header_normalises_exactly_as_before():
             for question in form["questions"]:
                 headers.update(question["headers"])
         headers.update(block["config"].get("ignored_columns", []))
-    assert len(headers) > 30
-    assert [h for h in headers if old(h) != normalise_header(h)] == []
+    # CHANGED: the seeds now also carry native-script aliases (Kannada, Hindi, ...); the old rule would reduce each of
+    # them to "". The unchanged-normalisation intent therefore covers the headers WITH a Latin letter; the native ones
+    # are checked separately in test_every_seeded_native_header_keeps_its_whole_text
+    latin_headers = {h for h in headers if has_latin_letter(h)}
+    assert len(latin_headers) > 30
+    assert [h for h in latin_headers if old(h) != normalise_header(h)] == []
+
+
+def test_every_seeded_native_header_keeps_its_whole_text():
+    """CHANGED (new): a seeded header with no Latin letter (a native-script alias) is not cut: its whole
+    whitespace-collapsed text is kept, so different native headers stay different aliases instead of all becoming ""."""
+    import re
+    import unicodedata
+    ws = re.compile(r"\s+")
+    from seed_support import seed_config_blocks
+    native = set()
+    for block in seed_config_blocks():
+        for form in block["config"].get("forms", {}).values():
+            for question in form["questions"]:
+                native.update(h for h in question["headers"]
+                              if not any(ch.isalpha() and unicodedata.name(ch, "").startswith("LATIN") for ch in h))
+    assert len(native) > 30
+    for header in native:
+        normalised = normalise_header(header)
+        assert normalised != ""
+        assert normalised == ws.sub(" ", header).strip(), header
+    assert len({normalise_header(h) for h in native}) == len({ws.sub(" ", h).strip() for h in native})
 
 
 # =============================================================================================

@@ -37,6 +37,7 @@ from app.database import feedback_legacy_upgrade as up
 from app.database import feedback_operations as fo
 import app.database.db as db_module
 from app.database.db import db
+from seed_support import SEED_CONFIG_COUNT
 from test_feedback_upgrade import legacy_gforms, legacy_mitra
 
 DSN = pg_support.SERVER_URL
@@ -257,7 +258,7 @@ def test_the_seed_creates_its_tenant_and_configs_next_to_the_legacy_rows_and_tou
             await _startup(seed=True)
             await _startup(seed=True)                                   # a restart changes nothing
         assert await conn.fetchval("SELECT count(*) FROM tenant WHERE code = 'mitra'") == 1
-        assert await conn.fetchval("SELECT count(*) FROM config WHERE tenant_code = 'mitra'") == 13
+        assert await conn.fetchval("SELECT count(*) FROM config WHERE tenant_code = 'mitra'") == SEED_CONFIG_COUNT
         assert await conn.fetchval(
             "SELECT string_agg(id::text || name, '|' ORDER BY id) FROM config WHERE tenant_code = $1", TENANT) == legacy_before         # the legacy tenant's rows are as they were
         assert not [r for r in caplog.records if r.getMessage().startswith("Config seed")]
