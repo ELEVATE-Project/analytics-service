@@ -7,22 +7,29 @@ structure and .env must not carry things that change:
     "ingestion_schema":     {"create": {...}, "update": {...}, "delete": {...}}   required / optional event paths
     "process_steps":        [{"name": "feedback_metadata_extraction"}]          steps run after ingestion
     "expect_stages":        ["AGE_IDENTIFICATION", ...]          OPTIONAL; report-only (never skips a session)
+    "translation":          {...}                                OPTIONAL, wide_form (Google Forms) only; the settings of
+                            the feedback_translation step. A config that lists that step MUST carry the block (with the two
+                            required TaaS providers and models for translation and transliteration) and must list the step BEFORE feedback_metadata_extraction; a block
+                            without the step is allowed (the step is simply not run).
 
 Each validator returns the checked value and raises ValueError with a message that names the key, so a bad config
 is rejected at the point of use with a clear reason (never silently replaced by a default). The seed is seed_config.sql and the
 defaults are in app/services/feedback_constants.py; `python tools/feedback_config.py` shows / migrates / changes them.
 """
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from app.services.feedback_adapter_config import (
     CONFIG_KEY_COLUMN_MAP,
     CONFIG_KEY_COMPLETION_MAP,
+    CONFIG_KEY_TRANSLATION,
     validate_adapter,
     validate_column_map,
     validate_completion_map,
 )
 from app.services.feedback_extraction_constants import MAX_LLM_TIMEOUT_SECONDS
+from app.services.translation.config import validate_translation_config
 from app.services.feedback_constants import (
+    ADAPTER_WIDE_FORM,
     CONFIG_KEY_ADAPTER,
     CONFIG_KEY_EXPECT_STAGES,
     CONFIG_KEY_INGESTION_SCHEMA,
@@ -44,6 +51,11 @@ MINIMUM_CREATE_REQUIRED = (
     "data.messages",
 )
 
+# A wide_form (Google Forms) response may have no timestamp at all (a blank cell, no Timestamp column): its
+# data.submissionDate is then null and the load time is stored. A wide_form config therefore MAY leave these paths out
+# of create.required (it may still list them). conversation_rows keeps the full list.
+OPTIONAL_CREATE_REQUIRED_WIDE_FORM = ("data.submissionDate",)
+
 # A delete event is matched by these two (a delete carries no persona).
 MINIMUM_DELETE_REQUIRED = ("submissionId", "tenantCode")
 
@@ -56,7 +68,8 @@ MAX_CSV_UPLOAD_BYTES_LIMIT = MAX_UPLOAD_REQUEST_BYTES
 # registry makes every later submission of the persona fail in the workflow with "Unsupported step name", so the
 # validator refuses it when it is written. The workflow's branch for a feedback step is expected to use this same
 # constant (one place to add the next step).
-FEEDBACK_PROCESS_STEP_NAMES = (FEEDBACK_METADATA_EXTRACTION_STEP,)
+FEEDBACK_TRANSLATION_STEP = "feedback_translation"
+FEEDBACK_PROCESS_STEP_NAMES = (FEEDBACK_TRANSLATION_STEP, FEEDBACK_METADATA_EXTRACTION_STEP)
 
 _STEP_KEYS = ("name", "columns", "llm_model", "max_tokens", "llm_timeout_seconds")
 
@@ -83,8 +96,10 @@ def validate_max_csv_upload_bytes(value: Any) -> int:
     return value
 
 
-def validate_ingestion_schema_config(value: Any) -> Dict[str, Any]:
-    """The same structure the story/discussion schemas have: create / update / delete sections."""
+def validate_ingestion_schema_config(value: Any, adapter: Optional[str] = None) -> Dict[str, Any]:
+    """The same structure the story/discussion schemas have: create / update / delete sections. `adapter` (the
+    config's adapter, when the caller knows it) relaxes MINIMUM_CREATE_REQUIRED for wide_form only
+    (OPTIONAL_CREATE_REQUIRED_WIDE_FORM); without it, or for any other adapter, the full minimum applies."""
     key = CONFIG_KEY_INGESTION_SCHEMA
     if not isinstance(value, dict) or not {"create", "update", "delete"} <= value.keys():
         raise ValueError(f"Feedback config '{key}' must be an object with 'create', 'update' and 'delete' sections")
@@ -103,7 +118,9 @@ def validate_ingestion_schema_config(value: Any) -> Dict[str, Any]:
             raise ValueError(f"Feedback config '{key}.{section_name}.newValuesNoEmpty' must be a boolean")
     if "required" not in value["create"]:
         raise ValueError(f"Feedback config '{key}.create' needs a 'required' list")
-    missing = [path for path in MINIMUM_CREATE_REQUIRED if path not in value["create"]["required"]]
+    relaxed = OPTIONAL_CREATE_REQUIRED_WIDE_FORM if adapter == ADAPTER_WIDE_FORM else ()
+    missing = [path for path in MINIMUM_CREATE_REQUIRED
+               if path not in relaxed and path not in value["create"]["required"]]
     if len(missing) > 0:
         raise ValueError(f"Feedback config '{key}.create.required' must include: {', '.join(missing)}")
     if "required" not in value["delete"]:
@@ -174,6 +191,87 @@ def validate_expect_stages(value: Any) -> List[str]:
     return value
 
 
+def validate_translation_block(value: Any) -> Dict[str, Any]:
+    """The optional `translation` block: an object with the service and the two required provider + model tasks, validated by the translation
+    engine's own validator (unknown keys, wrong types, bad values raise ValueError there)."""
+    if not isinstance(value, dict):
+        raise ValueError(f"Feedback config '{CONFIG_KEY_TRANSLATION}' must be an object, got {type(value).__name__}")
+    try:
+        validate_translation_config(value)
+    except ValueError as exc:
+        raise ValueError(f"Feedback config '{CONFIG_KEY_TRANSLATION}' is invalid: {exc}") from None
+    return value
+
+
+def _header_key(header: Any) -> str:
+    """A header compared the way a person reads it: whitespace collapsed, case ignored."""
+    return " ".join(str(header).split()).casefold()
+
+
+def _check_translation_against_forms(config: Dict[str, Any]) -> None:
+    """
+    Cross-checks of a present `translation` block against the config's own `forms` (a typo here would silently change
+    how an answer is handled): every `location` key must be the question_key of at least one question of some form, and
+    `language.column` (the Language column, which is not a question) must not be listed among the questions' headers.
+    A config without a usable `forms` object is left to the adapter's own validation. Raises ValueError.
+    """
+    forms = config.get("forms")
+    if not isinstance(forms, dict):
+        return
+    questions = [q for form in forms.values() if isinstance(form, dict) and isinstance(form.get("questions"), list)
+                 for q in form["questions"] if isinstance(q, dict)]
+    block = config[CONFIG_KEY_TRANSLATION]
+    location = block.get("location")
+    if isinstance(location, dict):
+        known = {q["question_key"] for q in questions if isinstance(q.get("question_key"), str)}
+        unknown = sorted(str(k) for k in location if k not in known)
+        if len(unknown) > 0:
+            raise ValueError(
+                f"Feedback config '{CONFIG_KEY_TRANSLATION}' location names question_key(s) "
+                f"{', '.join(repr(k) for k in unknown)} that no question of the config's forms has")
+    language = config.get("language")
+    column = language.get("column") if isinstance(language, dict) else None
+    if isinstance(column, str):
+        wanted = _header_key(column)
+        for q in questions:
+            headers = q.get("headers")
+            if isinstance(headers, list) and any(_header_key(h) == wanted for h in headers):
+                raise ValueError(
+                    f"Feedback config language.column {column!r} is also a header of the question "
+                    f"{q.get('question_key')!r}: the Language column is not a question; remove it from the forms")
+
+
+def validate_translation_setup(config: Dict[str, Any]) -> None:
+    """
+    The checks that need the whole config: a `translation` block, when present, is valid; a config that lists the
+    feedback_translation step carries the block (with its two required model ids); when both steps are listed feedback_translation comes
+    BEFORE feedback_metadata_extraction (extraction must never see untranslated text). A block without the step is
+    allowed. An invalid process_steps list is left to validate_process_steps. Raises ValueError.
+    """
+    has_block = CONFIG_KEY_TRANSLATION in config
+    if has_block:
+        validate_translation_block(config[CONFIG_KEY_TRANSLATION])
+    steps = config.get(CONFIG_KEY_PROCESS_STEPS)
+    if not isinstance(steps, list):
+        return
+    names = [step.get("name") for step in steps if isinstance(step, dict)]
+    if has_block:
+        _check_translation_against_forms(config)
+    if FEEDBACK_TRANSLATION_STEP not in names:
+        return
+    if not has_block:
+        raise ValueError(
+            f"Feedback config lists the '{FEEDBACK_TRANSLATION_STEP}' step but has no '{CONFIG_KEY_TRANSLATION}' block "
+            f"(add one; {{}} keeps every default). Only a wide_form (Google Forms) config can carry it"
+        )
+    if FEEDBACK_METADATA_EXTRACTION_STEP in names and names.index(FEEDBACK_TRANSLATION_STEP) > names.index(
+            FEEDBACK_METADATA_EXTRACTION_STEP):
+        raise ValueError(
+            f"Feedback config '{CONFIG_KEY_PROCESS_STEPS}': '{FEEDBACK_TRANSLATION_STEP}' must be listed before "
+            f"'{FEEDBACK_METADATA_EXTRACTION_STEP}' (extraction must run on the translated text)"
+        )
+
+
 _VALIDATORS = {
     CONFIG_KEY_ADAPTER: validate_adapter,  # owned by app/services/feedback_adapter_config.py; only delegated to here
     CONFIG_KEY_MAX_CSV_UPLOAD_BYTES: validate_max_csv_upload_bytes,
@@ -183,6 +281,7 @@ _VALIDATORS = {
     # optional, owned by app/services/feedback_adapter_config.py; only delegated to here so `set` can change them
     CONFIG_KEY_COLUMN_MAP: validate_column_map,
     CONFIG_KEY_COMPLETION_MAP: validate_completion_map,
+    CONFIG_KEY_TRANSLATION: validate_translation_block,
 }
 
 
@@ -212,14 +311,17 @@ def validate_feedback_config_keys(config: Dict[str, Any]) -> None:
             raise ValueError(
                 f"Feedback config is missing '{key}' (add it with: python tools/feedback_config.py migrate; or migrate-legacy for a database created before session_type existed)"
             )
-        if key in _VALIDATORS:
+        if key == CONFIG_KEY_INGESTION_SCHEMA:
+            validate_ingestion_schema_config(config[key], config.get(CONFIG_KEY_ADAPTER))   # adapter-aware minimum
+        elif key in _VALIDATORS:
             validate_config_value(key, config[key])
     if CONFIG_KEY_EXPECT_STAGES in config:
         validate_expect_stages(config[CONFIG_KEY_EXPECT_STAGES])
+    validate_translation_setup(config)
 
 
 def config_setting_problems(config: Dict[str, Any]) -> Dict[str, str]:
-    """{key: message} for every required key that is missing or invalid (and expect_stages when invalid)."""
+    """{key: message} for every required key that is missing or invalid (and expect_stages / translation when invalid)."""
     problems: Dict[str, str] = {}
     for key in (*REQUIRED_FEEDBACK_CONFIG_KEYS, CONFIG_KEY_EXPECT_STAGES):
         if key not in config:
@@ -229,7 +331,14 @@ def config_setting_problems(config: Dict[str, Any]) -> Dict[str, str]:
         if key not in _VALIDATORS:
             continue  # present; its content is checked by its owner (see SETTABLE_CONFIG_KEYS)
         try:
-            validate_config_value(key, config[key])
+            if key == CONFIG_KEY_INGESTION_SCHEMA:
+                validate_ingestion_schema_config(config[key], config.get(CONFIG_KEY_ADAPTER))
+            else:
+                validate_config_value(key, config[key])
         except ValueError as exc:
             problems[key] = str(exc)
+    try:
+        validate_translation_setup(config)
+    except ValueError as exc:
+        problems[CONFIG_KEY_TRANSLATION] = str(exc)
     return problems
