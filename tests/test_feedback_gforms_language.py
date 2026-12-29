@@ -367,3 +367,35 @@ class TestLanguageConfigCheck:
         cfg["language"] = "en"
         with pytest.raises(ValueError, match="'language' must be an object"):
             check_gforms_file(self.DF, cfg)
+
+
+# ---------------------------------------------------------------------------------------------
+# The danda (U+0964, U+0965) is the full stop of several scripts: it is not Devanagari evidence
+# ---------------------------------------------------------------------------------------------
+
+class TestDanda:
+    ODIA = "ମୋର ସ୍କୁଲ ଭଲ ଅଟେ।"                     # Odia, ends with a danda
+    BENGALI = "আমার স্কুল ভালো।"
+    GUJARATI = "મારી શાળા સારી છે।"
+    HINDI = "मेरा स्कूल अच्छा है।"
+
+    @pytest.mark.parametrize("text, expected", [(ODIA, "or"), (BENGALI, "bn"), (GUJARATI, "gu"), (HINDI, "hi")])
+    def test_the_dominant_script_decides_not_the_danda(self, text, expected):
+        from app.api.services import feedback_gforms as g
+        assert g._dominant_script_language([text]) == expected
+
+    def test_a_latin_only_answer_with_a_danda_is_not_hindi(self):
+        from app.api.services import feedback_gforms as g
+        assert g._dominant_script_language(["Good school।"]) is None
+
+    @pytest.mark.parametrize("text", [ODIA, BENGALI, GUJARATI])
+    def test_the_configured_devanagari_pattern_does_not_match_a_danda_of_another_script(self, text):
+        # a blank / English Language label, so the answers decide; the seed's hi pattern is [\u0900-\u097F]
+        cfg = make_config()
+        cfg["language"]["script_detect"] = {"hi": "[\\u0900-\\u097F]"}
+        df = english_frame([("10/2/2026", "English", "22", text, text)])
+        assert languages(df, cfg)[0] != "hi"
+
+    def test_real_hindi_is_still_hindi(self):
+        df = english_frame([("10/2/2026", "English", "22", self.HINDI, self.HINDI)])
+        assert languages(df, make_config()) == ["hi"]

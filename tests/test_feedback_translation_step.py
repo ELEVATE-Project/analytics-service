@@ -557,7 +557,7 @@ def _payload(steps):
     return {"submission_id": "s1", "tenant_code": "mitra", "process_steps": [{"name": n} for n in steps]}
 
 
-def test_the_workflow_runs_translation_before_extraction_with_a_thirty_minute_budget(monkeypatch):    # CHANGED: was ten minutes
+def test_the_workflow_runs_translation_before_extraction_with_the_budget_of_the_taas_settings(monkeypatch):    # CHANGED: was ten minutes, then a fixed thirty
     async def run():
         exec_mock, _, _ = install_fake_workflow_context(monkeypatch, activity_results={
             workflows_module.feedback_translation_activity: {"status": "success"},
@@ -568,7 +568,8 @@ def test_the_workflow_runs_translation_before_extraction_with_a_thirty_minute_bu
             workflows_module.feedback_metadata_extraction_activity)
         call = next(c for c in exec_mock.call_args_list if c.args[0] is workflows_module.feedback_translation_activity)
         assert call.args[1] == {"submission_id": "s1", "tenant_code": "mitra", "analysis_type": TRANSLATION_STEP}
-        assert call.kwargs["start_to_close_timeout"].total_seconds() == 1800     # CHANGED: was 600
+        from app.temporal.feedback_translation_activity import translation_activity_timeout_seconds
+        assert call.kwargs["start_to_close_timeout"].total_seconds() == translation_activity_timeout_seconds() >= 1800   # CHANGED: was 600
         assert "heartbeat_timeout" not in call.kwargs                            # the activity does not heartbeat
         assert [s["status"] for s in result["steps"]] == ["success", "success"]
     asyncio.run(run())
@@ -818,3 +819,16 @@ def test_the_record_names_the_glossary_mode_and_the_cells_it_acted_on_never_the_
 def test_the_record_always_names_the_providers():
     meta = _merge(None, [_result(4, translated="x")], translation_provider="bhashini", transliteration_provider="google")
     assert meta["translation_provider"] == "bhashini" and meta["transliteration_provider"] == "google"
+
+
+def test_the_translation_activity_budget_follows_the_taas_settings(monkeypatch):
+    from app.config import settings
+    from app.temporal.feedback_translation_activity import translation_activity_timeout_seconds
+    monkeypatch.setattr(settings, "TAAS_TIMEOUT_SECONDS", 150.0)
+    monkeypatch.setattr(settings, "TAAS_MAX_RETRIES", 2)
+    assert translation_activity_timeout_seconds() == 1812          # 4 x (3 x 150 + 1 + 2)
+    monkeypatch.setattr(settings, "TAAS_TIMEOUT_SECONDS", 30.0)
+    assert translation_activity_timeout_seconds() == 1800          # never below 30 minutes
+    monkeypatch.setattr(settings, "TAAS_TIMEOUT_SECONDS", 600.0)
+    monkeypatch.setattr(settings, "TAAS_MAX_RETRIES", 5)
+    assert translation_activity_timeout_seconds() == 4 * (6 * 600 + 31)

@@ -188,17 +188,36 @@ def test_option_overrides_win_over_the_machine_output():
     assert classify.tidy_short("नहीं ", "Not") == ("No", True)
 
 
-def test_leading_article_is_dropped_on_short_labels():
+def test_leading_the_is_dropped_on_short_labels_but_a_is_part_of_the_meaning():
     assert classify.tidy_short("ಕೆಲಸ", "The work") == ("Work", True)
-    assert classify.tidy_short("ಕೆಲಸ", "a farmer") == ("Farmer", True)
     assert classify.tidy_short("ಕೆಲಸ", "Work") == ("Work", False)
     assert classify.tidy_short("ಕೆಲಸ", "The big school building") == ("The big school building", False)    # more than 3 words
     assert classify.tidy_short("x" * 41, "The work") == ("The work", False)                                  # not a short label
+    # "A little" and "Little" mean opposite things: an "a" is never stripped
+    for english in ("A lot", "A little", "A few", "a farmer"):
+        assert classify.tidy_short("ಕೆಲಸ", english) == (english, False)
 
 
-def test_clean_location_capitalises_each_word():
-    assert classify.clean_location("  andhra  PRADESH ") == "Andhra Pradesh"
+def test_clean_location_capitalises_lower_case_words_and_leaves_a_word_with_a_capital_alone():
+    assert classify.clean_location("  andhra  pradesh ") == "Andhra Pradesh"
     assert classify.clean_location("mysuru") == "Mysuru"
+    assert classify.clean_location("ranga-reddy") == "Ranga-Reddy"
+    assert classify.clean_location("bengaluru (urban)") == "Bengaluru (Urban)"
+    # acronyms and a spelling that already has capitals stay as typed
+    for text in ("YSR Kadapa", "SPSR Nellore", "NTR", "Y.S.R. Kadapa", "Bengaluru (Urban)", "Ranga-Reddy", "Andhra PRADESH"):
+        assert classify.clean_location(text) == text
+
+
+def test_english_plurals_and_past_forms_are_english_not_weakly_romanized():
+    import gzip
+    from pathlib import Path
+    packaged = Path(classify.__file__).parent / "data" / "english_words.txt.gz"      # the real list (the module's fixture fakes a tiny one)
+    with gzip.open(packaged, "rt", encoding="ascii", errors="ignore") as handle:
+        real = frozenset(w.strip().lower() for w in handle if w.strip())
+    for text in ("Teachers and students", "Parents teachers meetings", "Exams and schools", "Students studied hard"):
+        assert classify.romanized_signal(text, real) == (classify.SIGNAL_NONE, None), text
+    # real Romanized text is still found
+    assert classify.romanized_signal("shikshak bahut achhe hain lekin padhai kam", real)[0] != classify.SIGNAL_NONE
 
 
 def test_nearly_identical_uses_normalised_text():

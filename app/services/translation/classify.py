@@ -18,6 +18,10 @@ SCRIPT_BLOCKS = (
     ("ml", 0x0D00, 0x0D7F),
 )
 
+# The danda and the double danda sit in the Devanagari block but are the full stop of Odia, Bengali, Gujarati and others too:
+# they say nothing about the script of the text.
+_SHARED_PUNCTUATION = frozenset((0x0964, 0x0965))
+
 SIGNAL_STRONG = "strong"
 SIGNAL_WEAK = "weak"
 SIGNAL_NONE = "none"
@@ -100,6 +104,8 @@ def set_english_words_loader(loader: Optional[Callable[[], Collection[str]]]) ->
 def script_of(ch: str) -> Optional[str]:
     """The Indic script name of one character, or None."""
     o = ord(ch)
+    if o in _SHARED_PUNCTUATION:
+        return None
     for name, lo, hi in SCRIPT_BLOCKS:
         if lo <= o <= hi:
             return name
@@ -143,6 +149,18 @@ def native_source(script: str, hint: Optional[str]) -> str:
 
 # ------------------------------------------------------------------------------------------------ Romanized Indic
 
+# (suffix, what to put back) of the regular English inflections: teachers, studies, schools' meetings, studied, making
+_INFLECTIONS = (("ies", "y"), ("es", ""), ("s", ""), ("ings", ""), ("ings", "e"), ("ing", ""), ("ing", "e"), ("ed", ""), ("d", ""))
+
+
+def _is_english_word(word: str, english: AbstractSet[str]) -> bool:
+    """The word list holds base forms only: teachers, schools, exams, meetings, studies, studied and making are English too."""
+    if word in english:
+        return True
+    return any(word.endswith(suffix) and len(word) > len(suffix) + 1 and word[:-len(suffix)] + back in english
+               for suffix, back in _INFLECTIONS)
+
+
 def romanized_signal(text: str, english_words: Optional[AbstractSet[str]] = None) -> Tuple[str, Optional[str]]:
     """(SIGNAL_STRONG | SIGNAL_WEAK | SIGNAL_NONE, language) for a Latin-only text.
 
@@ -166,7 +184,7 @@ def romanized_signal(text: str, english_words: Optional[AbstractSet[str]] = None
             return SIGNAL_STRONG, best
     english = get_english_words() if english_words is None else english_words
     if len(english) > 0 and len(words) >= 3:
-        unknown = sum(1 for w in words if len(w) > 2 and w not in english)
+        unknown = sum(1 for w in words if len(w) > 2 and not _is_english_word(w, english))
         if unknown / len(words) >= 0.6:
             return SIGNAL_WEAK, None
     return SIGNAL_NONE, None
@@ -216,16 +234,27 @@ def tidy_short(original: str, english: str) -> Tuple[str, bool]:
     if key in OPTION_OVERRIDES:
         return OPTION_OVERRIDES[key], OPTION_OVERRIDES[key] != english
     words = english.split()
-    if len(original.strip()) <= SHORT_LABEL_MAX_CHARS and 0 < len(words) <= 3 and words[0].lower() in ("the", "a"):
+    # Only "the": "a" is part of the meaning of "A lot", "A little", "A few" (and "Little" says the opposite of "A little").
+    if len(original.strip()) <= SHORT_LABEL_MAX_CHARS and 0 < len(words) <= 3 and words[0].lower() == "the":
         rest = " ".join(words[1:])
         if rest != "":
             return rest[0].upper() + rest[1:], True
     return english, False
 
 
+_LOWER_WORD_START_RE = re.compile(r"(?:^|(?<=[(\-/]))[a-z]")
+
+
 def clean_location(text: str) -> str:
-    """Tidy-case of a state / district name: every word capitalised (Bhashini transliteration comes back lower case)."""
-    return " ".join(w.capitalize() for w in text.strip().split())
+    """
+    Tidy-case of a state / district name: the first letter of each all-lower-case word is capitalised, also after a hyphen,
+    a slash or an opening bracket (Bhashini transliteration comes back lower case). A word that already has a capital is left
+    exactly as it is, so YSR, SPSR, NTR and Y.S.R. stay as typed.
+    """
+    words = []
+    for word in text.strip().split():
+        words.append(word if word != word.lower() else _LOWER_WORD_START_RE.sub(lambda m: m.group(0).upper(), word))
+    return " ".join(words)
 
 
 def normalise_for_compare(s: str) -> str:

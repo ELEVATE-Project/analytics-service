@@ -171,6 +171,7 @@ def test_a_bad_taas_url_is_refused_without_echoing_a_secret(value):
     ("TAAS_TIMEOUT_SECONDS", 0), ("TAAS_TIMEOUT_SECONDS", -1), ("TAAS_TIMEOUT_SECONDS", float("inf")),
     ("TAAS_TIMEOUT_SECONDS", float("nan")), ("TAAS_MAX_RETRIES", -1), ("TAAS_MAX_BATCH_SIZE", 0),
     ("TAAS_TENANT_ID", " mitra"),
+    ("TAAS_TIMEOUT_SECONDS", 601), ("TAAS_MAX_RETRIES", 6), ("TAAS_MAX_BATCH_SIZE", 201),
 ])
 def test_a_bad_taas_number_or_tenant_is_refused(name, value):
     with pytest.raises(ValueError, match=name):
@@ -180,3 +181,8 @@ def test_a_bad_taas_number_or_tenant_is_refused(name, value):
 def test_the_running_settings_object_has_the_taas_fields():
     for name in ("TAAS_URL", "TAAS_TOKEN", "TAAS_TENANT_ID", "TAAS_TIMEOUT_SECONDS", "TAAS_MAX_RETRIES", "TAAS_MAX_BATCH_SIZE"):
         assert hasattr(settings, name)
+
+
+def test_the_largest_allowed_taas_numbers_are_accepted():
+    settings = Settings(TAAS_TIMEOUT_SECONDS=600, TAAS_MAX_RETRIES=5, TAAS_MAX_BATCH_SIZE=200)
+    assert (settings.TAAS_TIMEOUT_SECONDS, settings.TAAS_MAX_RETRIES, settings.TAAS_MAX_BATCH_SIZE) == (600, 5, 200)

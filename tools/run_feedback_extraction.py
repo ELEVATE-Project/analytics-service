@@ -47,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.database.db import db  # noqa: E402
 from app.database.feedback_extraction_operations import LlmCallError, extract_submission  # noqa: E402
+from app.database.feedback_translation_operations import translation_guard_problem  # noqa: E402
 from app.services.feedback_extraction import KIND_INTEGER, ExtractionOutputError  # noqa: E402
 from app.services.feedback_extraction_constants import (  # noqa: E402
     CONFIG_TYPE_FEEDBACK_EXTRACTION,
@@ -219,6 +220,10 @@ def _finish(agg: Dict[str, Any], top: int, values: Dict[str, Counter]) -> Dict[s
     return agg
 
 
+class TranslationNotFinishedError(RuntimeError):
+    """The persona lists the feedback_translation step and this session's translation is not finished (counted by type)."""
+
+
 async def _run(args) -> Dict[str, Any]:
     dry_run = args.dry_run
     metadata_only = getattr(args, "metadata_only", False)
@@ -236,6 +241,11 @@ async def _run(args) -> Dict[str, Any]:
     async def one(submission_id: str) -> None:
         async with semaphore:
             try:
+                # A persona whose config lists feedback_translation is extracted only after its translation succeeded.
+                async with db.pool.acquire() as conn:
+                    translation_problem = await translation_guard_problem(conn, submission_id, args.tenant_code)
+                if translation_problem is not None:
+                    raise TranslationNotFinishedError(translation_problem)
                 outcome = await extract_submission(
                     db.pool, submission_id, args.tenant_code, llm_overrides=overrides,
                     write=not dry_run, skip_masking=metadata_only,

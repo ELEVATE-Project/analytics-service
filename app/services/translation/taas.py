@@ -54,6 +54,9 @@ WRONG_URL_STATUSES = (404, 405)
 RETRIED_STATUSES = (408, 429)
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024      # a response body larger than this is an error, never read to the end
 MAX_TRACE_ID_CHARS = 200                   # TaaS accepts a caller trace id of 1 to 200 characters
+MAX_ITEMS_PER_REQUEST = 200                # TaaS refuses a request with more items (its MAX_ITEMS_PER_REQUEST)
+MAX_RETRIES_LIMIT = 5                      # the wait doubles on every retry: 20 retries would sleep for days
+MAX_TIMEOUT_SECONDS = 600                  # one attempt, as a whole
 
 _PROVIDER_AUTH_REASON = re.compile(r"\bHTTP (?:401|403)\b")     # a 502 detail: "provider 'x' is unavailable: HTTP 401"
 _REQUEST_ID = re.compile(r"req_[0-9A-Z]{26}")
@@ -95,18 +98,21 @@ class TaaSClient:
         if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) \
                 or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be a positive number")
-        if max_retries < 0:
-            raise ValueError("max_retries must be 0 or more")
+        if timeout_seconds > MAX_TIMEOUT_SECONDS:
+            raise ValueError(f"timeout_seconds must be at most {MAX_TIMEOUT_SECONDS}")
+        if max_retries < 0 or max_retries > MAX_RETRIES_LIMIT:
+            raise ValueError(f"max_retries must be between 0 and {MAX_RETRIES_LIMIT} (the wait doubles on every retry)")
         if backoff_seconds < 0:
             raise ValueError("backoff_seconds must be 0 or more")
-        if max_batch_size < 1:
-            raise ValueError("max_batch_size must be at least 1")
+        if max_batch_size < 1 or max_batch_size > MAX_ITEMS_PER_REQUEST:
+            raise ValueError(f"max_batch_size must be between 1 and {MAX_ITEMS_PER_REQUEST} (TaaS refuses more items in one request)")
         if trace_id is not None and not (isinstance(trace_id, str) and 0 < len(trace_id) <= MAX_TRACE_ID_CHARS):
             raise ValueError(f"trace_id must be a string of 1 to {MAX_TRACE_ID_CHARS} characters")
         if glossary not in GLOSSARY_MODES:
             raise ValueError(f"glossary must be one of {', '.join(repr(m) for m in GLOSSARY_MODES)}")
         self._glossary = glossary
         self._trace_id = trace_id
+        self._timeout_seconds = float(timeout_seconds)
         self._max_retries = max_retries
         self._backoff_seconds = backoff_seconds
         self._max_batch_size = max_batch_size
@@ -171,7 +177,13 @@ class TaaSClient:
         attempts = self._max_retries + 1
         for attempt in range(attempts):
             try:
-                return await self._attempt(path, payload, headers, len(body["items"]))
+                try:
+                    # The httpx timeout is per phase (connect, each read): a server that answers one byte at a time would
+                    # never trip it. This is the deadline of the WHOLE attempt.
+                    return await asyncio.wait_for(self._attempt(path, payload, headers, len(body["items"])),
+                                                  timeout=self._timeout_seconds)
+                except asyncio.TimeoutError:
+                    raise _Retryable("timeout") from None
             except _Retryable as exc:
                 reason = str(exc)
                 if attempt + 1 >= attempts:

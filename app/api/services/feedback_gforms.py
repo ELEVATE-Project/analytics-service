@@ -254,6 +254,12 @@ _SCRIPT_LANGUAGE = {"kn": "kn", "te": "te", "or": "or", "pa": "pa", "gu": "gu", 
                     "deva": "hi", "beng": "bn"}
 
 
+def _without_dandas(text: str) -> str:
+    """The danda and double danda (U+0964, U+0965) are in the Devanagari block, but Odia, Bengali, Gujarati and others end
+    sentences with them too: they must not make a text look Hindi."""
+    return text.replace("\u0964", "").replace("\u0965", "")
+
+
 def _dominant_script_language(texts: List[str]) -> Optional[str]:
     """Language code of the script with the most characters in the texts; None when they hold no Indic script."""
     counts = scripts_in("\n".join(texts))
@@ -563,7 +569,7 @@ def prepare_gforms_responses(
         if labelled is not None and labelled.casefold() != _ENGLISH:
             language = labelled
         else:
-            probe = [a["answer"] for a, kind in zip(answers, kinds) if detect_kinds is None or kind in detect_kinds]
+            probe = [_without_dandas(a["answer"]) for a, kind in zip(answers, kinds) if detect_kinds is None or kind in detect_kinds]
             for lang, pattern in detectors:
                 if any(pattern.search(text) is not None for text in probe):
                     language = lang

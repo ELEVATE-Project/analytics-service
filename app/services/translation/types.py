@@ -18,6 +18,7 @@ KIND_NATIVE_LOCATION = "native_location"      # state / district question (confi
 KIND_ROMANIZED_STRONG = "romanized_strong"    # Romanized Indic with a clear signal (function words)
 KIND_ROMANIZED_WEAK = "romanized_weak"        # Latin text that is mostly not English words, language from the row
 KIND_ROMANIZED_UNKNOWN = "romanized_unknown"  # looks Romanized but the language cannot be told: never guessed
+KIND_UNSUPPORTED_SCRIPT = "unsupported_script"  # letters of a script the step does not translate (Urdu, Chinese ...): finished as skipped, never taken for English
 
 # --- outcome (AnswerResult.status) ----------------------------------------------------------------------------------
 STATUS_OK = "ok"                    # finished; `translated` is the English text, or None when the answer needs none

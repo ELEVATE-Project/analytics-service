@@ -194,9 +194,18 @@ async def feedback_metadata_reextraction_activity(params: Dict[str, Any]) -> Dic
 
     params: submission_id, tenant_code, dry_run (True: call the LLM, write nothing) and the optional overrides
     llm_model / max_tokens / llm_timeout_seconds. Returns the outcome_summary the reprocess aggregates, plus the stages.
+    A submission whose persona config lists feedback_translation is refused (non-retryable TranslationNotFinishedError)
+    until its translation succeeded, like the normal extraction.
     """
     submission_id = params["submission_id"]
     tenant_code = params["tenant_code"]
+    # The same guard as the normal extraction: a persona whose config lists feedback_translation is re-extracted only
+    # after its translation finished, else the good fields of an earlier run would be overwritten by fields read from
+    # the untranslated native text. Deterministic, so not retried.
+    translation_problem = await _translation_problem(db.pool, submission_id, tenant_code)
+    if translation_problem is not None:
+        logger.error("Feedback metadata re-extraction refused for submission %s: translation not finished", submission_id)
+        raise ApplicationError(translation_problem, type="TranslationNotFinishedError", non_retryable=True)
     overrides = {
         "llm_model": params.get("llm_model"),
         "max_tokens": params.get("max_tokens"),

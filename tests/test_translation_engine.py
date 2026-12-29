@@ -76,6 +76,15 @@ def test_english_only_makes_no_call():
         assert (r.kind, r.status, r.translated, r.method, r.src, r.error) == (KIND_ENGLISH, STATUS_OK, None, None, None, None)
 
 
+def test_text_in_a_script_the_step_does_not_translate_is_skipped_not_taken_for_english():
+    answers = [answer(1, "یہ بہت اچھا ہے", hint="hi"), answer(2, "这很好", hint="hi"), answer(3, "123 - 456"), answer(4, "")]
+    results, client = run(answers)
+    assert client.calls == []
+    assert [(r.kind, r.status) for r in results[:2]] == [("unsupported_script", "skipped")] * 2
+    assert all(r.translated is None and r.error is None for r in results[:2])
+    assert [(r.kind, r.status) for r in results[2:]] == [(KIND_ENGLISH, STATUS_OK)] * 2      # digits and blanks are not letters
+
+
 def test_no_answers_no_results_no_call():
     results, client = run([])
     assert results == [] and client.calls == []
@@ -473,7 +482,9 @@ def test_a_translated_location_that_does_not_look_like_a_name_needs_review_and_i
     results, _ = run([answer(1, KN_STATE, key="state")], LOC, FakeClient(outputs={("translate", KN_STATE): english}))
     r = results[0]
     assert r.status == STATUS_NEEDS_REVIEW and r.kind == KIND_NATIVE_LOCATION and r.error is None and r.error_kind is None
-    assert r.translated == " ".join(w.capitalize() for w in english.split())
+    assert r.translated == classify.clean_location(english)
+    if english == "Karnataka (KA)":
+        assert r.translated == "Karnataka (KA)"          # an acronym keeps its capitals
 
 
 def test_transliterate_mode_locations_are_not_checked():

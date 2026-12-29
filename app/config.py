@@ -373,22 +373,22 @@ class Settings(BaseSettings):
     @field_validator("TAAS_TIMEOUT_SECONDS")
     @classmethod
     def validate_taas_timeout(cls, v: float) -> float:
-        if not math.isfinite(v) or v <= 0:
-            raise ValueError("TAAS_TIMEOUT_SECONDS must be a positive number of seconds")
+        if not math.isfinite(v) or v <= 0 or v > 600:
+            raise ValueError("TAAS_TIMEOUT_SECONDS must be a positive number of seconds, at most 600")
         return v
 
     @field_validator("TAAS_MAX_RETRIES")
     @classmethod
     def validate_taas_max_retries(cls, v: int) -> int:
-        if v < 0:
-            raise ValueError("TAAS_MAX_RETRIES must be zero or more")
+        if v < 0 or v > 5:
+            raise ValueError("TAAS_MAX_RETRIES must be between 0 and 5 (the wait doubles on every retry)")
         return v
 
     @field_validator("TAAS_MAX_BATCH_SIZE")
     @classmethod
     def validate_taas_max_batch_size(cls, v: int) -> int:
-        if v < 1:
-            raise ValueError("TAAS_MAX_BATCH_SIZE must be at least 1")
+        if v < 1 or v > 200:
+            raise ValueError("TAAS_MAX_BATCH_SIZE must be between 1 and 200 (TaaS refuses more items in one request)")
         return v
 
     @field_validator("PROCESS_CONFIG_STORY", "PROCESS_CONFIG_DISCUSSION")

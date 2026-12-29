@@ -1,4 +1,5 @@
 import logging
+import math
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
 
 from temporalio import activity
@@ -250,3 +251,14 @@ async def feedback_translation_activity(params: Dict[str, Any]) -> Dict[str, Any
         if non_retryable is not None:
             raise non_retryable from None
         raise
+
+
+def translation_activity_timeout_seconds() -> int:
+    """
+    The start_to_close_timeout of the translation activity, from the TaaS settings. The worst case of ONE hung request is
+    (retries + 1) attempts of TAAS_TIMEOUT_SECONDS each plus the doubling waits between them (1 s, 2 s ...); the groups of one
+    submission (a language and method each) run one after another, so the budget covers four of them, and is never below
+    30 minutes. A timeout of the activity would throw away the groups already translated, so it must not come first.
+    """
+    worst_request = (settings.TAAS_MAX_RETRIES + 1) * settings.TAAS_TIMEOUT_SECONDS + sum(2 ** n for n in range(settings.TAAS_MAX_RETRIES))
+    return max(1800, math.ceil(4 * worst_request))

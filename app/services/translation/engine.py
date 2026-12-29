@@ -31,7 +31,8 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 from app.services.translation import classify
 from app.services.translation.types import (
     KIND_BILINGUAL_OPTION, KIND_DICTIONARY, KIND_ENGLISH, KIND_MIXED, KIND_NATIVE, KIND_NATIVE_LOCATION,
-    KIND_ROMANIZED_STRONG, KIND_ROMANIZED_UNKNOWN, KIND_ROMANIZED_WEAK, LOCATION_TRANSLATE, LOCATION_TRANSLITERATE,
+    KIND_ROMANIZED_STRONG, KIND_ROMANIZED_UNKNOWN, KIND_ROMANIZED_WEAK, KIND_UNSUPPORTED_SCRIPT, LOCATION_TRANSLATE,
+    LOCATION_TRANSLITERATE,
     ERROR_AUTH, ERROR_BAD_REQUEST, ERROR_EMPTY, ERROR_SERVICE, GLOSSARY_FLAGGED, ConvertedText,
     METHOD_DICTIONARY, METHOD_ENGLISH_PART, METHOD_ROMANIZED, METHOD_TRANSLATE, METHOD_TRANSLITERATE, STATUS_FAILED,
     STATUS_NEEDS_REVIEW, STATUS_OK, STATUS_SKIPPED, WEAK_CONVERT_CHECKED, WEAK_SKIP, AnswerIn, AnswerResult,
@@ -106,6 +107,9 @@ def _classify(position: int, answer: AnswerIn, config: TranslationConfig) -> Uni
         kind = KIND_MIXED if classify.has_latin(text) else KIND_NATIVE
         return _Pending(position, answer, kind, METHOD_TRANSLATE, src, text)
 
+    if not classify.has_latin(text) and any(ch.isalpha() for ch in text):
+        # letters, but none Latin and none of the supported scripts (Urdu, Chinese ...): not English, and not translated
+        return _result(answer, KIND_UNSUPPORTED_SCRIPT, STATUS_SKIPPED, None, None, None)
     if is_location:
         # a Latin name is already readable: kept as typed, never Romanized
         return _result(answer, KIND_ENGLISH, STATUS_OK, None, None, None)

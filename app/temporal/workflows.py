@@ -21,7 +21,7 @@ with workflow.unsafe.imports_passed_through():
         feedback_metadata_extraction_activity,
         feedback_metadata_reextraction_activity,
     )
-    from app.temporal.feedback_translation_activity import feedback_translation_activity
+    from app.temporal.feedback_translation_activity import feedback_translation_activity, translation_activity_timeout_seconds
     from app.services.feedback_extraction_constants import extraction_activity_timeout_seconds
     from app.services.feedback_config_validation import (
         FEEDBACK_PROCESS_STEP_NAMES,
@@ -214,9 +214,10 @@ class ConfigDrivenProcessingWorkflow:
 
                 elif step_name == FEEDBACK_TRANSLATION_STEP:
                     # Google Forms only, BEFORE the extraction step (the config validator enforces the order). One
-                    # activity: a few TaaS batches per language and method, run one after another; one hanging
-                    # call set can take about 250 s (4 attempts x 60 s + backoff) and a Romanized group makes two,
-                    # so the budget is 30 minutes, far above one LLM call. The activity does not heartbeat, so there is no
+                    # activity: a few TaaS batches per language and method, run one after another. One request that
+                    # hangs takes (TAAS_MAX_RETRIES + 1) x TAAS_TIMEOUT_SECONDS plus the waits between the attempts
+                    # (453 s with the defaults), so the budget is four of those, at least 30 minutes (see
+                    # translation_activity_timeout_seconds). The activity does not heartbeat, so there is no
                     # heartbeat timeout. When an answer cannot be translated the activity raises (non-retryable) and
                     # this workflow stops here, so PII masking and extraction never see untranslated text.
                     res = await workflow.execute_activity(
@@ -226,7 +227,7 @@ class ConfigDrivenProcessingWorkflow:
                             "tenant_code": tenant_code,
                             "analysis_type": step_name,
                         },
-                        start_to_close_timeout=timedelta(minutes=30),
+                        start_to_close_timeout=timedelta(seconds=translation_activity_timeout_seconds()),
                         retry_policy=retry_policy
                     )
                     status_val = res.get("status", "success") if isinstance(res, dict) else "success"

@@ -313,6 +313,7 @@ def test_only_a_request_id_of_the_exact_shape_is_logged(caplog):
     (dict(timeout_seconds=float("nan")), "timeout_seconds"), (dict(max_retries=-1), "max_retries"),
     (dict(backoff_seconds=-1), "backoff_seconds"), (dict(max_batch_size=0), "max_batch_size"), (dict(trace_id=""), "trace_id"),
     (dict(trace_id="x" * 201), "trace_id"),
+    (dict(max_batch_size=201), "max_batch_size"), (dict(max_retries=6), "max_retries"), (dict(timeout_seconds=601), "timeout_seconds"),
 ])
 def test_the_constructor_refuses_a_bad_setting(kwargs, match):
     options = dict(url=URL, token=TOKEN, tenant_id=TENANT, translation_provider="p", translation_model="m",
@@ -569,3 +570,25 @@ def test_a_flagged_romanized_answer_comes_back_through_the_one_call_with_its_mar
     results = _glossary_answer_run(items, ["nanage vyavasaya beku"])
     assert results[0].status == STATUS_NEEDS_REVIEW and results[0].glossary == GLOSSARY_FLAGGED
     assert results[0].translated == "business plan" and results[0].method == "romanized"
+
+
+# ------------------------------------------------------------------------------------------------ the deadline of a whole attempt
+
+def test_an_attempt_that_never_finishes_is_cut_at_the_timeout_and_retried_then_given_up():
+    attempts = []
+
+    async def never_answers(request):
+        attempts.append(1)
+        await asyncio.sleep(30)                       # the mock transport enforces no httpx timeout, like a server that drips bytes
+        return _echo(request)
+    client = _client(never_answers, timeout_seconds=0.05, max_retries=2)
+    error = _error(client)
+    assert len(attempts) == 3                        # 1 + 2 retries, each cut at the deadline
+    assert str(error) == "timeout (gave up after 3 attempt(s))"
+
+
+def test_a_slow_but_answering_attempt_inside_the_deadline_succeeds():
+    async def slow(request):
+        await asyncio.sleep(0.02)
+        return _echo(request)
+    assert _call(_client(slow, timeout_seconds=5), ["एक"]) == ["EN(एक)"]
