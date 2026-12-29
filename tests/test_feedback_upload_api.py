@@ -532,13 +532,11 @@ def test_gforms_unmapped_header_rejects_whole_file(client, monkeypatch):
     _assert_nothing_stored(stores)
 
 
-def test_gforms_missing_timestamp_column_rejected(client, monkeypatch):
-    stores = _patch_upload_pipeline(monkeypatch, active=GFORMS_ACTIVE_CONFIG)
+def test_gforms_missing_timestamp_column_is_accepted(client, monkeypatch):   # CHANGED: the timestamp is optional now (answers-only key)
+    _patch_upload_pipeline(monkeypatch, active=GFORMS_ACTIVE_CONFIG)
     resp = client.post("/v1/upload/", headers=_headers(), data=_form(source="google_forms"),
                        files=_files(_gforms_csv(timestamp_header=None)))
-    assert resp.status_code == 400
-    assert any("Timestamp" in e for e in resp.json()["errors"])
-    _assert_nothing_stored(stores)
+    assert resp.status_code == 200, resp.text
 
 
 def test_gforms_source_with_mitra_shaped_file_rejected(client, monkeypatch):
@@ -546,7 +544,7 @@ def test_gforms_source_with_mitra_shaped_file_rejected(client, monkeypatch):
     resp = client.post("/v1/upload/", headers=_headers(), data=_form(source="google_forms"), files=_files())  # Mitra CSV
     assert resp.status_code == 400
     errors = " | ".join(resp.json()["errors"])
-    assert "Timestamp" in errors and "bot_id" in errors  # the Mitra columns are unmapped
+    assert "bot_id" in errors  # the Mitra columns are unmapped   # CHANGED: a missing Timestamp is no longer an error
     _assert_nothing_stored(stores)
 
 
@@ -569,8 +567,10 @@ def test_gforms_no_config_for_persona_rejected(client, monkeypatch):
 
 
 def test_gforms_educator_has_no_google_forms_config(client, monkeypatch):
-    # The Educator persona has a Mitra config only; the seed creates no Google Forms row for it.
-    assert PERSONAS["Educator"]["gforms_config_id"] is None
+    # CHANGED: the seed now creates a Google Forms row for the Educator persona (it had none). The refusal of a persona
+    # with NO active Google Forms config is kept: the lookup returns nothing (as for a config with no active version)
+    # and the upload is rejected with the same message, nothing stored.
+    assert PERSONAS["Educator"]["gforms_config_id"] is not None
     stores = _patch_upload_pipeline(monkeypatch, resolved=_resolved("Educator"), active=None)
     resp = client.post("/v1/upload/", headers=_headers(),
                        data=_form(source="google_forms", leader_category="Educator"), files=_files(_gforms_csv()))
@@ -578,6 +578,21 @@ def test_gforms_educator_has_no_google_forms_config(client, monkeypatch):
     assert resp.json()["errors"] == ["No upload config for source 'google_forms' is set up for Educator: no config for this program and no program-less default"]
     stores.config.assert_awaited_once_with(PERSONAS["Educator"]["program_id"], "google_forms", tenant_code="mitra")
     _assert_nothing_stored(stores)
+
+
+def test_gforms_educator_upload_works_with_its_own_config(client, monkeypatch):
+    # CHANGED (new): the Educator Google Forms config added to the seed is used like the other personas' ones
+    educator = PERSONAS["Educator"]
+    active = {"config_id": educator["gforms_config_id"], "config_version_id": "44444444-4444-4444-4444-444444444444",
+              "version": 1, "session_type": educator["session_type"], "config": gforms_config_v1("Educator")}
+    stores = _patch_upload_pipeline(monkeypatch, resolved=_resolved("Educator"), active=active)
+    resp = client.post("/v1/upload/", headers=_headers(),
+                       data=_form(source="google_forms", leader_category="Educator"),
+                       files=_files(_gforms_csv("Educator")))
+    assert resp.status_code == 200, resp.text
+    stores.config.assert_awaited_once_with(educator["program_id"], "google_forms", tenant_code="mitra")
+    meta = stores.insert.await_args.kwargs["meta_data"]
+    assert (meta["source"], meta["persona"], meta["session_type"]) == ("google_forms", "Educator", "Educator_Voice")
 
 
 def test_gforms_parent_upload_still_works_with_its_own_config(client, monkeypatch):

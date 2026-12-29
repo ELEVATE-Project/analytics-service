@@ -173,7 +173,8 @@ class TestNormaliseHeader:
         ("Is it hard? “” / ", "Is it hard?"),
         ("Timestamp", "Timestamp"),
         ("", ""),
-        ("ಕನ್ನಡ ಮಾತ್ರ", ""),
+        ("ಕನ್ನಡ ಮಾತ್ರ", "ಕನ್ನಡ ಮಾತ್ರ"),      # CHANGED: a header with no Latin letter keeps its whole text (was "")
+        ("  ಕನ್ನಡ \n ಮಾತ್ರ ? / ", "ಕನ್ನಡ ಮಾತ್ರ ?"),
     ])
     def test_cases(self, header, expected):
         assert normalise_header(header) == expected
@@ -218,17 +219,17 @@ class TestMatchForm:
         assert any("Something new?" in e and "Another one" in e for e in errors)
         assert check_gforms_file(df, config) == errors
 
-    def test_missing_timestamp_is_reported(self, config):
+    # CHANGED: a missing Timestamp column is no longer an error (the responses then carry no date)
+    def test_missing_timestamp_column_still_matches(self, config):
         df = general_frame([("10/2/2026 10:09:20", "22", "Female", "Goa", "a", "b")]).drop(columns=["Timestamp"])
-        form_key, errors = match_gforms_form(df, config)
-        assert form_key is None
-        assert any("Timestamp" in e for e in errors)
+        assert match_gforms_form(df, config) == ("general", [])
 
-    def test_missing_timestamp_and_unmapped_are_both_reported(self, config):
+    # CHANGED: only the unmapped header is reported, the missing Timestamp column is not
+    def test_missing_timestamp_and_unmapped_reports_only_the_unmapped(self, config):
         df = frame([["22", "x"]], ["How old are you?", "Totally unknown"])
         form_key, errors = match_gforms_form(df, config)
         assert form_key is None
-        assert any("Timestamp" in e for e in errors)
+        assert not any("Timestamp" in e for e in errors)
         assert any("Totally unknown" in e for e in errors)
 
     def test_file_with_only_ignored_columns_has_no_questions(self, config):
@@ -302,7 +303,7 @@ class TestPrepare:
         assert responses[0]["submission_date"] == "2026-09-26T04:28:05.000Z"      # 09:58 IST = 04:28 UTC
         assert responses[1]["timestamp_iso"] == "2026-10-02T10:09:20"
         assert responses[1]["submission_date"] == "2026-10-02T04:39:20.000Z"
-        assert responses[1]["source_ref"].startswith("2026-10-02T10:09:20:")
+        assert len(responses[1]["source_ref"]) == 64        # CHANGED: no timestamp prefix any more
 
     def test_other_fallback_timezone(self, config):
         config["datetime"]["fallback_timezone"] = "UTC"
@@ -373,6 +374,7 @@ class TestPrepare:
         responses, _, _ = prepare(df, config)
         assert [r["language"] for r in responses] == ["kn", "kn"]
 
+    # CHANGED: only a bad (non-blank) timestamp or no answer is skipped (a blank timestamp used to be skipped too)
     def test_blank_only_and_bad_timestamp_are_skipped_with_problems(self, config):
         df = general_frame([("10/2/2026 10:09:20", "", "", "", "", ""),       # nothing answered
                             ("", "22", "F", "Goa", "a", "b"),                   # blank timestamp
@@ -380,13 +382,13 @@ class TestPrepare:
                             ("", "", "", "", "", ""),                           # both problems
                             ("10/2/2026 10:09:20", "22", "F", "Goa", "a", "b")])
         responses, skipped, stats = prepare(df, config)
-        assert len(responses) == 1 and stats["rows_read"] == 5
-        assert [s["row"] for s in skipped] == [1, 2, 3, 4]
+        # CHANGED: a blank timestamp is no longer a problem (row 2 is loaded; row 5 is the same answers as row 2, it collapses)
+        assert len(responses) == 1 and stats == {"rows_read": 5, "collapsed_duplicates": 1}
+        assert [s["row"] for s in skipped] == [1, 3, 4]
         assert all(s["submissionId"] is None and s["sessionId"] is None for s in skipped)
         assert skipped[0]["problems"] == ["The response has no non-blank answer"]
-        assert skipped[1]["problems"] == ["Timestamp is blank"]
-        assert "does not match any of the accepted formats" in skipped[2]["problems"][0]
-        assert len(skipped[3]["problems"]) == 2
+        assert "does not match any of the accepted formats" in skipped[1]["problems"][0]
+        assert skipped[2]["problems"] == ["The response has no non-blank answer"]
 
     def test_whitespace_only_cells_count_as_blank(self, config):
         df = general_frame([("10/2/2026 10:09:20", " ", "\n", " ", "  ", "")])
@@ -413,11 +415,10 @@ def ref_of(df, cfg):
 
 
 class TestSourceRef:
-    def test_format_is_timestamp_then_sha256(self, config):
+    # CHANGED: the ref is the bare SHA-256 of the answers (was "<timestamp>:<sha256>")
+    def test_format_is_a_bare_sha256(self, config):
         ref = ref_of(general_frame([ROW]), config)
-        iso, _, digest = ref.rpartition(":")
-        assert iso == "2026-10-02T10:09:20"
-        assert len(digest) == 64 and int(digest, 16) >= 0
+        assert ":" not in ref and len(ref) == 64 and int(ref, 16) >= 0
 
     def test_same_input_gives_same_ref(self, config):
         assert ref_of(general_frame([ROW]), config) == ref_of(general_frame([ROW]), config)
@@ -453,10 +454,11 @@ class TestSourceRef:
         df["Email Address"] = "somebody.else@example.com"
         assert ref_of(df, config) == ref_of(general_frame([ROW]), config)
 
-    def test_changes_when_an_answer_changes_or_the_second_changes(self, config):
+    # CHANGED: a different second no longer changes the ref (the timestamp is not part of it)
+    def test_changes_when_an_answer_changes_but_not_when_the_second_changes(self, config):
         base = ref_of(general_frame([ROW]), config)
         assert ref_of(general_frame([ROW[:5] + ("Taxes",)]), config) != base
-        assert ref_of(general_frame([("10/2/2026 10:09:21",) + ROW[1:]]), config) != base
+        assert ref_of(general_frame([("10/2/2026 10:09:21",) + ROW[1:]]), config) == base
 
     def test_same_answer_under_a_different_question_differs(self, config):
         a = ref_of(general_frame([("10/2/2026 10:09:20", "22", "", "", "x", "")]), config)
@@ -469,7 +471,6 @@ class TestSourceRef:
         responses, _, stats = prepare(df, config)
         assert len(responses) == 2 and stats["collapsed_duplicates"] == 0
         assert responses[0]["source_ref"] != responses[1]["source_ref"]
-        assert responses[0]["source_ref"].split(":")[0:3] == responses[1]["source_ref"].split(":")[0:3]
 
     def test_identical_rows_collapse_and_are_counted(self, config):
         df = general_frame([ROW, ROW, ROW, ("10/2/2026 10:09:20",) + ROW[1:5] + ("Different",)])
