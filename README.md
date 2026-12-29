@@ -107,7 +107,7 @@ pytest tests -q --ignore=tests/unit_testing.py --ignore=tests/test_hf_thematic.p
 
 ## Health Endpoint
 
-Verify that all systems are running by calling the health check API:
+Verify that the service and everything it depends on is running by calling the health check API (no token needed):
 ```bash
 curl http://localhost:8000/health
 ```
@@ -115,10 +115,34 @@ Example response:
 ```json
 {
   "status": "healthy",
-  "consumer_running": true,
-  "worker_running": true
+  "checked_at": "2026-12-29T15:54:14+00:00",
+  "components": {
+    "consumer": {"status": "up", "members": 1, "group_state": "STABLE"},
+    "worker": {"status": "up", "pollers": 1}
+  },
+  "dependencies": {
+    "postgres": {"status": "up", "latency_ms": 4},
+    "kafka": {"status": "up", "brokers": 1, "ingestion_topic": "present", "latency_ms": 12},
+    "temporal": {"status": "up", "workflow_pollers": 1, "latency_ms": 9},
+    "taas": {"status": "up", "latency_ms": 5},
+    "llm": {"status": "configured", "provider": "bedrock", "credentials_set": true, "latency_ms": 0},
+    "storage": {"status": "configured", "provider": "gcp", "private_bucket_set": true, "public_bucket_set": true, "latency_ms": 0}
+  }
 }
 ```
+
+| Dependency | What is checked |
+|---|---|
+| `consumer` | read from Kafka: the consumer group `KAFKA_GROUP_ID` has at least one member (`down` when it is empty) |
+| `worker` | read from Temporal: at least one worker polls `TEMPORAL_QUEUE` (`down` when none does). A queue shared with another environment counts that environment's workers too |
+| `postgres` | a `SELECT 1` on the web process's connection pool |
+| `kafka` | a broker answers a metadata request; `ingestion_topic` says whether `KAFKA_TOPIC_INGESTION` exists (`missing` makes it `degraded`) |
+| `temporal` | the server's health check, and `workflow_pollers`, the number of workers polling `TEMPORAL_QUEUE` |
+| `taas` | `GET {TAAS_URL}/health`; `not_configured` when `TAAS_URL` is empty |
+| `llm` | settings only: the provider and whether its credentials are set. No call is made, so it costs nothing |
+| `storage` | settings only: the provider and whether the buckets are named |
+
+Overall `status`: `healthy` (everything up), `degraded` (any dependency other than Postgres, the consumer or the worker is down, degraded, unknown or misconfigured; HTTP 200, so a liveness probe does not restart the service for the outage of something it does not own) or `unhealthy` (Postgres is down; HTTP 503). Every check has a 4 second limit and they run side by side. The result is kept for 5 seconds, so frequent probes do not open connections to the dependencies each time. The response never holds a URL, host, key or error text, only the error's class name. The consumer and the worker are read from Kafka and Temporal, not from the mode this process was started with, so they are right whichever machine they run on (`unknown` when Kafka or Temporal cannot be asked).
 
 ---
 
