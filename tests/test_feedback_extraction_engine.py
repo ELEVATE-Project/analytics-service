@@ -400,7 +400,7 @@ def test_extract_submission_sends_the_named_prompt_and_stores_the_version_it_use
     config_version_id = str(uuid.uuid4())
 
     async def fake_inputs(c, submission_id, tenant_code):
-        return {"session_type": "Youth_Voice", "questionnaire_version": "V2", "identity": ("Youth_Voice", "mitra", None),
+        return {"session_type": "Youth_Voice", "source": "mitra", "questionnaire_version": "V2", "identity": ("Youth_Voice", "mitra", None),
                 "rows": rows, "fingerprint": ops.rows_fingerprint(
             [dict(r) for r in rows]), "loaded_at": None, "config_row": {"id": config_version_id, "config": config}, "closing_keys": []}
 
@@ -526,7 +526,7 @@ def test_a_failing_llm_call_surfaces_a_clean_error_and_chains_nothing(monkeypatc
             {"sequence": 2, "parent_id": "p", "question_key": "Q", "message": "17", "translated_message": None}]
 
     async def fake_inputs(c, submission_id, tenant_code):
-        return {"session_type": "Youth_Voice", "questionnaire_version": "V2", "rows": rows,
+        return {"session_type": "Youth_Voice", "source": "mitra", "questionnaire_version": "V2", "rows": rows,
                 "fingerprint": ops.rows_fingerprint([dict(r) for r in rows]), "loaded_at": None,
                 "config_row": {"id": str(uuid.uuid4()), "config": config}, "closing_keys": []}
 

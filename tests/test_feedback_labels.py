@@ -14,6 +14,7 @@ LLM, SYNTHETIC data only:
 """
 import copy
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -170,6 +171,121 @@ def test_the_age_is_stored_as_the_label_of_its_band_and_the_number_stays_in_raw(
     assert field.raw_value == (stated if isinstance(stated, str) else repr(stated) if isinstance(stated, float) else str(stated))
 
 
+@pytest.mark.parametrize("raw, band", [
+    ("12-15 years", "≥ 12 and < 16"), ("16-21 years", "≥ 16 and < 22"), ("22-25 years", "≥ 22"),
+    ("12-15 साल", "≥ 12 and < 16"), ("16-21 साल", "≥ 16 and < 22"), ("22-25 साल", "≥ 22"),
+    ("12-15 ਸਾਲ", "≥ 12 and < 16"), ("16-21 ਸਾਲ", "≥ 16 and < 22"), ("22-25 ਸਾਲ", "≥ 22"),
+    ("12ରୁ 15 ବର୍ଷ", "≥ 12 and < 16"), ("16ରୁ 21 ବର୍ଷ", "≥ 16 and < 22"), ("22ରୁ 25 ବର୍ଷ", "≥ 22"),
+    ("12-15 ವರ್ಷಗಳು", "≥ 12 and < 16"), ("16-21 ವರ್ಷಗಳು", "≥ 16 and < 22"), ("22-25 ವರ್ಷಗಳು", "≥ 22"),
+    ("12-15 વર્ષ", "≥ 12 and < 16"), ("16-21 વર્ષ", "≥ 16 and < 22"), ("22-25 વર્ષ", "≥ 22"),
+    ("16-21 సంవత్సరాలు", "≥ 16 and < 22"), ("22-25 సంవత్సరాలు", "≥ 22"),
+    ("১২–১৫ বছৰ", "≥ 12 and < 16"), ("১৬–২১ বছৰ", "≥ 16 and < 22"),
+    ("१६-२१ वर्षे", "≥ 16 and < 22"), ("16-21 வயது", "≥ 16 and < 22"),
+    ("16-21 ವರ್ಷಗಳು (16-21 years)", "≥ 16 and < 22"), ("16-21 साल (16-21 years)", "≥ 16 and < 22"),
+])
+def test_unclear_for_a_range_that_lies_inside_one_band_is_put_right_whatever_the_script(raw, band):
+    field = _parse(_config(AGE), {"age": {"value": "Unclear", "raw": raw}})["age"]
+    assert (field.value, field.status, field.raw_value) == (band, "extracted", raw)
+
+
+def test_the_model_reason_is_kept_and_the_code_correction_is_added_after_it():
+    entry = {"value": "Unclear", "raw": "16-21 years", "justification": "The stated age range crosses two age bands."}
+    field = _parse(_config(AGE), {"age": entry})["age"]
+    assert field.value == "≥ 16 and < 22"
+    assert field.justification == ("The stated age range crosses two age bands. Corrected by code: every number in the "
+                                   "answer lies in the band ≥ 16 and < 22, so it is not Unclear.")
+    without = _parse(_config(AGE), {"age": {"value": "Unclear", "raw": "16-21 years"}})["age"]
+    assert without.justification.startswith("Corrected by code:")
+
+
+def test_a_long_model_reason_is_cut_so_that_the_code_note_always_fits():
+    entry = {"value": "Unclear", "raw": "16-21 years", "justification": "x" * 500}
+    field = _parse(_config(AGE), {"age": entry})["age"]
+    assert len(field.justification) <= fx.MAX_JUSTIFICATION_CHARS
+    assert field.justification.endswith("so it is not Unclear.")
+
+
+def test_an_answer_that_stays_unclear_keeps_only_the_model_reason():
+    entry = {"value": "Unclear", "raw": "18-25 years", "justification": "The range crosses two bands."}
+    assert _parse(_config(AGE), {"age": entry})["age"].justification == "The range crosses two bands."
+
+
+@pytest.mark.parametrize("raw", ["18-25 years", "12-16 years", "thirty something", "I am 16", None, "1-200 years", "5-10 and 30"])
+def test_unclear_stays_unclear_for_a_range_across_bands_one_number_or_no_number(raw):
+    field = _parse(_config(AGE), {"age": {"value": "Unclear", "raw": raw}})["age"]
+    assert (field.value, field.status) == ("Unclear", "unmapped")
+
+
+INCOME_LOW, INCOME_MID, INCOME_HIGH = "≥ ₹25,000 and < ₹66,000", "≥ ₹66,000 and < ₹83,000", "≥ ₹83,000"
+INCOME = _field("monthly_household_income", categories=["< ₹25,000", INCOME_LOW, INCOME_MID, INCOME_HIGH,
+                                                        "Don't know", PNTS, INV, "Unclear"])
+
+
+def _income(source, raw, value="Unclear", justification=None):
+    config = replace(_config(INCOME), source=source)
+    return _parse(config, {"monthly_household_income": {"value": value, "raw": raw, "justification": justification}})[
+        "monthly_household_income"]
+
+
+@pytest.mark.parametrize("raw, band", [
+    ("Between ₹25,000 – ₹66,000 per month", INCOME_LOW),
+    ("Between ₹67,000 – ₹83,000 per month", INCOME_MID),
+    ("₹67,000 से ₹83,000 प्रति माह के बीच (English translation: Between ₹67,000 – ₹83,000 per month)", INCOME_MID),
+    ("₹67,000 से ₹83,000 प्रति माह के बीच", INCOME_MID),
+    ("Between ₹25,000 - ₹66,000 per month.", INCOME_LOW),
+])
+def test_a_google_forms_income_option_that_the_model_calls_unclear_gets_the_band_of_the_option(raw, band):
+    field = _income("google_forms", raw, justification="The range spans two bands.")
+    assert (field.value, field.status, field.value_list) == (band, "extracted", (band,))
+    assert field.justification.startswith("The range spans two bands. Corrected by code:")
+
+
+@pytest.mark.parametrize("raw, band", [
+    # every two-number option of the Youth V2 income question, in each language it exists in
+    ("Between ₹25,000 – ₹66,000 per month", INCOME_LOW), ("Between ₹67,000 – ₹83,000 per month", INCOME_MID),
+    ("₹25,000 से ₹66,000 प्रति माह के बीच", INCOME_LOW), ("₹67,000 से ₹83,000 प्रति माह के बीच", INCOME_MID),
+    ("₹25,000 ਤੋਂ ₹66,000 ਪ੍ਰਤੀ ਮਹੀਨਾ ਦੇ ਵਿਚਕਾਰ", INCOME_LOW), ("₹67,000 ਤੋਂ ₹83,000 ਪ੍ਰਤੀ ਮਹੀਨਾ ਦੇ ਵਿਚਕਾਰ", INCOME_MID),
+    ("ମାସକୁ ₹25,000 – ₹66,000 ମଧ୍ୟରେ", INCOME_LOW), ("ମାସକୁ ₹67,000 – ₹83,000 ମଧ୍ୟରେ", INCOME_MID),
+    ("ತಿಂಗಳಿಗೆ ₹25,000 – ₹66,000 ನಡುವೆ", INCOME_LOW), ("ತಿಂಗಳಿಗೆ ₹67,000 – ₹83,000 ನಡುವೆ", INCOME_MID),
+    ("મહિને ₹25,000 થી ₹66,000 વચ્ચે", INCOME_LOW), ("મહિને ₹67,000 થી ₹83,000 વચ્ચે", INCOME_MID),
+    ("প্ৰতিমাহে ₹২৫,০০০ৰ পৰা ₹৬৬,০০০ৰ ভিতৰত", INCOME_LOW),       # Assamese digits
+    ("दरमहा ₹६७,००० ते ₹८३,००० दरम्यान", INCOME_MID),                 # Marathi digits
+])
+def test_every_two_number_income_option_of_the_form_is_covered_in_every_language(raw, band):
+    assert _income("google_forms", raw).value == band
+
+
+@pytest.mark.parametrize("raw", [
+    "Less than ₹25,000 per month", "Above ₹83,000 per month", "₹25,000 प्रति माह से कम", "ମାସକୁ ₹83,000ରୁ ଅଧିକ",
+    "ತಿಂಗಳಿಗೆ ₹25,000ಕ್ಕಿಂತ ಕಡಿಮೆ", "প্ৰতিমাহে ₹২৫,০০০তকৈ কম", "Not sure", "Prefer not to say",
+])
+def test_the_one_number_and_no_number_income_options_are_left_to_the_model(raw):
+    assert _income("google_forms", raw).value == "Unclear"
+
+
+def test_the_income_correction_is_for_google_forms_sessions_only():
+    for source in ("mitra", None):
+        field = _income(source, "Between ₹25,000 – ₹66,000 per month")
+        assert (field.value, field.status) == ("Unclear", "unmapped")
+
+
+@pytest.mark.parametrize("raw", [
+    "Between ₹30,000 – ₹50,000 per month", "Less than ₹25,000 per month", "₹3 lakh - ₹8 lakh per year",
+    "Between ₹25,000 – ₹83,000 per month", "25,000, 66,000 and 83,000", None, "about the same as last year",
+])
+def test_an_income_that_is_not_one_of_the_form_options_stays_unclear(raw):
+    field = _income("google_forms", raw)
+    assert (field.value, field.status) == ("Unclear", "unmapped")
+
+
+def test_the_income_correction_leaves_a_band_the_model_chose_and_a_config_without_that_band_alone():
+    assert _income("google_forms", "Between ₹25,000 – ₹66,000 per month", value=INCOME_LOW).justification is None
+    narrow = replace(_config(_field("monthly_household_income", categories=["< ₹25,000", INCOME_HIGH, "Unclear"])),
+                     source="google_forms")
+    field = _parse(narrow, {"monthly_household_income": {"value": "Unclear", "raw": "Between ₹25,000 – ₹66,000 per month"}})
+    assert field["monthly_household_income"].value == "Unclear"
+
+
 def test_the_respondents_own_words_are_kept_when_the_model_gives_them():
     field = _parse(_config(AGE), {"age": {"value": 15.5, "raw": "fifteen and a half"}})["age"]
     assert (field.value, field.raw_value) == ("≥ 12 and < 16", "fifteen and a half")
@@ -277,6 +393,17 @@ def test_the_prompt_tells_the_model_how_to_answer_a_multi_value_and_a_banded_fie
     assert "choose one or more allowed values and return them as a JSON list" in prompt
     assert "decimals allowed" in prompt and "Special answers: Prefer not to say; Unclear; Invalid response" in prompt
     assert '"value": []' in prompt                                       # the example of the multi field
+
+
+def test_the_prompt_lists_every_band_of_a_banded_field_and_says_what_to_return_for_a_range_inside_one_band():
+    config = _config(AGE)
+    prompt = fx.render_prompt("{{fields}}", "x", config, fx.build_conversation(ROWS))
+    bands_line = next(line for line in prompt.splitlines() if line.strip().startswith("Bands:"))
+    assert bands_line.strip() == "Bands: " + "; ".join(b.label for b in config.fields[0].bands)
+    assert "< 12" in bands_line and "≥ 12 and < 16" in bands_line and "≥ 16 and < 22" in bands_line
+    assert "lies inside one band: return the lowest number of the range" in prompt
+    assert 'for example, in the band "≥ 12 and < 16", 12-15 gives 12' in prompt     # the example comes from the config's own band
+    assert "Only a range that crosses the edge of a band is Unclear" in prompt
 
 
 # ------------------------------------------------------------------------------------------------ N/A by version and by an earlier answer

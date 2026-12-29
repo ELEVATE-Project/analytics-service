@@ -25,7 +25,7 @@ import math
 import re
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -322,6 +322,7 @@ async def load_submission_inputs(conn, submission_id: str, tenant_code: str) -> 
     closing = await load_closing_keys(conn, tenant_code, head["session_type"], head["program_id"], head["source"])
     return {
         "session_type": head["session_type"],
+        "source": head["source"],
         "questionnaire_version": head["questionnaire_version"],
         "identity": persona_identity(head["session_type"], head["source"], head["program_id"],
                                      asked_fields(config_row["config"], head["questionnaire_version"])),
@@ -793,7 +794,7 @@ async def extract_submission(
         if mark_processing:
             await update_submission_status(conn, submission_id, tenant_code, "processing")
         inputs = await load_submission_inputs(conn, submission_id, tenant_code)
-        config: ExtractionConfig = inputs["config_row"]["config"]
+        config: ExtractionConfig = replace(inputs["config_row"]["config"], source=inputs["source"])
         prompt = await load_prompt_for_config(conn, config)
         masking_name = None if skip_masking else config.pii_policy.masking_prompt_name
         masking_prompt = None if masking_name is None else await load_prompt_by_name(

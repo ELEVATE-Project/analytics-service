@@ -110,7 +110,7 @@ def _install_fake_loaders(monkeypatch, config, saved):
     async def inputs(conn, submission_id, tenant_code):
         return {"rows": ROWS, "config_row": {"config": config, "id": "cfg-1"}, "closing_keys": (),
                 "questionnaire_version": None, "fingerprint": "fp", "identity": None,
-                "loaded_at": datetime(2026, 12, 21, tzinfo=timezone.utc), "session_type": "Youth_Voice"}
+                "loaded_at": datetime(2026, 12, 21, tzinfo=timezone.utc), "session_type": "Youth_Voice", "source": "mitra"}
 
     async def prompt_for_config(conn, cfg):
         return {"id": "prompt-3", "name": "Feedback Metadata Extraction - Youth",
