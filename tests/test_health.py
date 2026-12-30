@@ -157,7 +157,7 @@ def test_the_checks_are_kept_for_a_few_seconds_so_that_probes_cannot_hammer_the_
 
 class _Connection:
     def __init__(self, pool):
-        self.pool, self.terminated = pool, False
+        self.pool, self.terminated, self.detached = pool, False, False
 
     async def fetchval(self, sql, timeout=None):
         self.pool.queries.append(sql)
@@ -166,6 +166,8 @@ class _Connection:
         return 1
 
     def terminate(self):
+        if self.detached:
+            raise RuntimeError("Connection proxy has been detached")        # asyncpg raises InterfaceError here
         self.terminated = True
 
 
@@ -237,6 +239,19 @@ def test_a_release_that_hangs_does_not_keep_the_check_waiting(monkeypatch):
         return await asyncio.wait_for(h.check_postgres(), timeout=1.0)
     assert _with_pool(pool, scenario) == {"status": "up"}                    # the query answered: Postgres is up
     assert pool.connections[0].terminated is True                            # the connection that would not be released is dropped
+
+
+def test_a_release_that_timed_out_inside_asyncpg_has_already_detached_the_proxy(monkeypatch):
+    pool = _Pool()
+
+    async def scenario():
+        async def release_like_asyncpg(connection, timeout=None):
+            # asyncpg 0.29: a reset that exceeds the timeout terminates the connection and detaches the proxy, then raises
+            connection.terminated, connection.detached = True, True
+            raise asyncio.TimeoutError()
+        pool.release = release_like_asyncpg
+        return await h.check_postgres()
+    assert _with_pool(pool, scenario) == {"status": "up"}                    # the query answered; the second terminate() is harmless
 
 
 def test_a_failing_acquire_is_reported_by_the_class_of_the_error(monkeypatch):

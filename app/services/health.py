@@ -62,6 +62,15 @@ def _text_set(value: Any) -> bool:
 
 # ------------------------------------------------------------------------------------------------ the checks
 
+def _drop_connection(connection: Any) -> None:
+    """Close a connection for good. asyncpg's pool.release() already terminates a connection whose reset timed out and detaches
+    the proxy from it, so a second terminate() raises InterfaceError: that one is nothing to report, the connection is gone."""
+    try:
+        connection.terminate()
+    except Exception:  # noqa: BLE001 - already terminated and detached by the pool
+        pass
+
+
 async def check_postgres() -> Dict[str, Any]:
     """SELECT 1 on a pooled connection. Acquiring, querying and RELEASING each have a time limit of their own: the release of
     a connection whose query hung would otherwise wait for it, and the outer timeout only returns after that cleanup."""
@@ -73,13 +82,13 @@ async def check_postgres() -> Dict[str, Any]:
     try:
         await connection.fetchval("SELECT 1", timeout=POSTGRES_STEP_TIMEOUT_SECONDS)
     except BaseException:
-        connection.terminate()         # a connection with a failed or cancelled query is closed, never given back to the pool
+        _drop_connection(connection)   # a connection with a failed or cancelled query is closed, never given back to the pool
         raise
     finally:
         try:
             await pool.release(connection, timeout=POSTGRES_STEP_TIMEOUT_SECONDS)
         except Exception:  # noqa: BLE001 - the query answered; only the clean-up failed, so the connection is dropped
-            connection.terminate()
+            _drop_connection(connection)
     return {"status": UP}
 
 
