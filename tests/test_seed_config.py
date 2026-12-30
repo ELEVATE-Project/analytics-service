@@ -1,13 +1,14 @@
 """
 Pure tests of seed_config.sql (repo root), the ONE place that seeds the leader categories, programs, `config` and
 `config_version` rows: its format (the file is parsed by tests/seed_support.py through the `-- PERSONA` and
-`-- CONFIG` marker lines), the 13 seeded configs, fixed ids, the never-overwrite / no-op-without-tenant guards in the
+`-- CONFIG` marker lines), the 14 seeded configs, fixed ids, the never-overwrite / no-op-without-tenant guards in the
 SQL text, and that every seeded config is accepted by the code that reads it. No database, no network.
 The real-Postgres counterpart (the file executed: idempotent, tenant missing, edits survive) is
 tests/test_seed_config_pg.py.
 """
 import json
 import re
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -30,13 +31,23 @@ SQL = seed_config_sql()
 BLOCKS = seed_config_blocks()
 EXPECTED_BLOCKS = sorted(
     [("feedback_upload", "mitra", st) for st in ("Educator_Voice", "General_Public_Voice", "Parent_Voice", "Youth_Voice")]
-    + [("feedback_upload", "google_forms", st) for st in ("General_Public_Voice", "Parent_Voice", "Youth_Voice")]
+    # CHANGED: the Educator has a Google Forms upload config now (4 Google Forms configs instead of 3)
+    + [("feedback_upload", "google_forms", st) for st in ("Educator_Voice", "General_Public_Voice", "Parent_Voice", "Youth_Voice")]
     + [("feedback_extraction", "any", st) for st in ("Educator_Voice", "General_Public_Voice", "Parent_Voice", "Youth_Voice")]
     + [("state_list", "any", "any"), ("district_list", "any", "any")]
 )
 # the documented derivation of an extraction config's id (the header of seed_config.sql): uuid5 of this namespace and
 # "<config_type>:<session_type>"
 EXTRACTION_NAMESPACE = uuid.UUID("0d6f3a52-7b1e-4c55-9a8e-5f1d2c9e4b70")
+
+
+# CHANGED: the Google Forms form keys of each persona and their questionnaire version
+EXPECTED_GFORMS_FORM_VERSIONS = {
+    "Youth_Voice": {"youth_launch": "V1", "youth_v2": "V2"},
+    "Parent_Voice": {"parents_english_launch": "V1", "parent_v2": "V2"},
+    "General_Public_Voice": {"general_public_english_launch": "V1", "general_public_v2": "V2"},
+    "Educator_Voice": {"educator_v2": "V2"},
+}
 
 
 def _without_comments():
@@ -73,14 +84,14 @@ def test_the_file_starts_with_a_header_comment_that_explains_it():
         assert phrase in header or phrase in SQL[:3500], phrase
 
 
-def test_there_are_exactly_13_config_blocks_and_each_marker_is_regular():
+def test_there_are_exactly_14_config_blocks_and_each_marker_is_regular():
     markers = re.findall(r"^-- CONFIG (\S+) (\S+) (\S+)$", SQL, re.M)
-    assert len(markers) == len(BLOCKS) == 13
+    assert len(markers) == len(BLOCKS) == 14
     assert sorted(markers) == EXPECTED_BLOCKS
-    assert len(set(markers)) == 13
-    # 4 Mitra upload + 3 Google Forms upload + 4 extraction + state list + district list
+    assert len(set(markers)) == 14
+    # 4 Mitra upload + 4 Google Forms upload (the Educator has one too) + 4 extraction + state list + district list
     assert sum(1 for m in markers if m[:2] == ("feedback_upload", "mitra")) == 4
-    assert sum(1 for m in markers if m[:2] == ("feedback_upload", "google_forms")) == 3
+    assert sum(1 for m in markers if m[:2] == ("feedback_upload", "google_forms")) == 4
     assert sum(1 for m in markers if m[:2] == ("feedback_extraction", "any")) == 4
 
 
@@ -95,19 +106,27 @@ def test_four_persona_blocks_each_with_a_leader_category_and_a_program():
 
 def test_every_config_json_is_dollar_quoted_two_space_indented_and_stable():
     raws = re.findall(r"\$cfg\$\n(.*?)\n\$cfg\$::jsonb", SQL, re.DOTALL)
-    assert len(raws) == 26                 # 11 version-1 rows + Parent v2 + 4 category-update + 4 district-list versions + state list + district list + 4 termination-detection versions
+    assert len(raws) == 27                 # 12 version-1 rows + Parent v2 + 4 category-update + 4 district-list versions + state list + district list + 4 termination-detection versions
+    parsed = [json.loads(raw) for raw in raws]
+    for block in BLOCKS:                   # matched by content, the extra versions are extra raws
+        assert block["config"] in parsed
     for raw in raws:
-        assert json.dumps(json.loads(raw), indent=2, ensure_ascii=False) == raw      # a diff of the file stays readable
+        # CHANGED: the canonical dump still has to equal the file byte for byte, except that an invisible format character
+        # (Unicode category Cf, e.g. the zero-width non-joiner U+200C inside a Kannada header) is written as a \uXXXX
+        # escape, so that a reader of a diff can see it
+        canonical = json.dumps(json.loads(raw), indent=2, ensure_ascii=False)
+        canonical = "".join(f"\\u{ord(ch):04x}" if unicodedata.category(ch) == "Cf" else ch for ch in canonical)
+        assert canonical == raw                                                      # a diff of the file stays readable
         assert raw.startswith("{\n  ")
-    assert SQL.count("$cfg$") == 52
+    assert SQL.count("$cfg$") == 54
 
 
 def test_the_file_has_no_other_dollar_quote_and_only_inserts():
-    assert re.findall(r"\$[A-Za-z_]*\$", SQL) == ["$cfg$"] * 52
+    assert re.findall(r"\$[A-Za-z_]*\$", SQL) == ["$cfg$"] * 54
     statements = _statements()
     # +1 deactivate UPDATE +1 v2 INSERT for Parent_Voice, +4 UPDATE +4 INSERT for the category-update extraction versions,
     # the same for the district-list versions, state list (2) and district list (2)
-    assert len(statements) == 1 + 4 * 2 + 11 * 2 + 2 + 4 * 2 + 4 * 2 + 2 * 2 + 4 * 2
+    assert len(statements) == 1 + 4 * 2 + 12 * 2 + 2 + 4 * 2 + 4 * 2 + 2 * 2 + 4 * 2
     for statement in statements:
         assert statement.startswith(("INSERT INTO ", "UPDATE config_version")), statement[:60]
 
@@ -174,7 +193,7 @@ def test_every_id_is_a_fixed_distinct_uuid_and_the_config_rows_agree_with_their_
         assert block["tenant_code"] == "mitra"
         assert block["created_by"] == "seed" and block["change_note"] != ""
         assert block["config"].get("session_type", "any") == block["session_type"]
-    assert len(ids) == 21 and len(set(ids)) == 21
+    assert len(ids) == 22 and len(set(ids)) == 22
     for value in ids:
         assert str(uuid.UUID(value)) == value
 
@@ -191,7 +210,7 @@ def test_each_config_belongs_to_the_program_of_its_persona_and_is_unique_per_sou
     for block in BLOCKS:
         assert block["program_id"] == program_of.get(block["session_type"])      # the two lists have no program
         keys.add((block["config_source"], block["config_type"], block["program_id"], block["session_type"]))
-    assert len(keys) == 13                                    # the partial unique index of schema.sql would accept all
+    assert len(keys) == 14                                    # the partial unique index of schema.sql would accept all
 
 
 def test_mitra_rows_record_the_bot_informationally_and_the_other_sources_have_none():
@@ -202,9 +221,20 @@ def test_mitra_rows_record_the_bot_informationally_and_the_other_sources_have_no
             assert block["bot_id"] is None and block["bot_name"] is None
 
 
-def test_the_educator_has_no_google_forms_config():
-    assert ("feedback_upload", "google_forms", "Educator_Voice") not in {
-        (b["config_type"], b["config_source"], b["session_type"]) for b in BLOCKS}
+# CHANGED: was test_the_educator_has_no_google_forms_config; the Educator has a Google Forms upload config now
+def test_the_educator_has_a_valid_google_forms_config():
+    educator = [b for b in BLOCKS if (b["config_type"], b["config_source"], b["session_type"]) == (
+        "feedback_upload", "google_forms", "Educator_Voice")]
+    assert len(educator) == 1
+    block = educator[0]
+    assert block["id"] == "89045df6-eaf9-44f5-8c6a-6500c393a7cf"
+    assert block["program_id"] == PERSONAS["Educator"]["program_id"]
+    assert block["bot_id"] is None and block["bot_name"] is None
+    config = block["config"]
+    assert config["session_type"] == "Educator_Voice" and config["adapter"] == "wide_form"
+    assert list(config["forms"]) == ["educator_v2"]          # the Educator has no V1 launch form
+    validation.validate_feedback_config_keys(config)
+    feedback_gforms._check_config(config)
 
 
 def test_no_hard_coded_dates_in_the_seed():
@@ -223,8 +253,24 @@ def test_every_upload_config_has_the_required_settings_at_their_defaults(block):
     defaults = feedback_config_key_defaults()
     validation.validate_feedback_config_keys(config)       # raises on a missing or invalid required setting
     assert config["max_csv_upload_bytes"] == defaults["max_csv_upload_bytes"]
-    assert config["ingestion_schema"] == defaults["ingestion_schema"]
-    assert config["process_steps"] == [{"name": "feedback_metadata_extraction"}]
+    if block["config_source"] == "mitra":
+        assert config["ingestion_schema"] == defaults["ingestion_schema"]
+        assert config["process_steps"] == [{"name": "feedback_metadata_extraction"}]
+        return
+    # CHANGED: the Google Forms configs differ from the shared defaults in exactly two ways: Google Forms timestamps are
+    # optional (data.submissionDate moves from create.required to create.optional) and the translation step comes first
+    schema = config["ingestion_schema"]
+    assert set(schema) == set(defaults["ingestion_schema"])
+    for key in schema:
+        if key != "create":
+            assert schema[key] == defaults["ingestion_schema"][key], key
+    default_create = defaults["ingestion_schema"]["create"]
+    assert "data.submissionDate" in default_create["required"]
+    assert "data.submissionDate" not in schema["create"]["required"]
+    assert "data.submissionDate" in schema["create"]["optional"]
+    assert schema["create"]["required"] == [k for k in default_create["required"] if k != "data.submissionDate"]
+    assert schema["create"]["optional"] == default_create["optional"] + ["data.submissionDate"]
+    assert config["process_steps"] == [{"name": "feedback_translation"}, {"name": "feedback_metadata_extraction"}]
 
 
 @pytest.mark.parametrize("persona", list(PERSONAS))
@@ -241,9 +287,35 @@ def test_the_mitra_configs_carry_the_baseline_version_the_opening_row_rule_and_t
 def test_the_google_forms_configs_are_accepted_by_the_gforms_parser(block):
     config = block["config"]
     assert config["adapter"] == "wide_form" and config["forms"]
+    # CHANGED: each persona has its V1 launch form(s) and a V2 form (the Educator only a V2 form)
+    versions = {key: form["questionnaire_version"] for key, form in config["forms"].items()}
+    assert versions == EXPECTED_GFORMS_FORM_VERSIONS[block["session_type"]]
     for form in config["forms"].values():
-        assert form["questionnaire_version"] == "V1" and len(form["questions"]) > 0
+        assert len(form["questions"]) > 0
     feedback_gforms._check_config(config)          # raises on a config the Google Forms path would reject
+
+
+# CHANGED (new): the Google Forms settings that the translation feature added to every Google Forms upload config
+@pytest.mark.parametrize("block", [b for b in BLOCKS if b["config_source"] == "google_forms"],
+                         ids=lambda b: b["session_type"])
+def test_the_google_forms_configs_carry_the_translation_language_and_date_settings(block):
+    config = block["config"]
+    assert config["process_steps"][0] == {"name": "feedback_translation"}
+    translation = config["translation"]
+    # the seed runs the translation through TaaS (Bhashini behind it); the models are named per task, the glossary is off
+    assert translation["service"] == "taas"
+    assert translation["translation"] == {"provider": "bhashini", "model": "bhashini/bodhan/Indic-trans-v4"}
+    assert translation["transliteration"] == {"provider": "bhashini", "model": "ai4bharat/indicxlit--cpu-fsv2"}
+    assert translation["glossary"] == "off"
+    assert "translation_model" not in translation and "transliteration_model" not in translation
+    assert isinstance(translation["option_dictionary"], dict) and len(translation["option_dictionary"]) > 0
+    assert translation["location"] == {"STATE_IDENTIFICATION": "translate", "DISTRICT_IDENTIFICATION": "transliterate"}
+    # the Google Forms timestamp may be date only; its date-time format stays first
+    assert config["datetime"]["formats"] == ["%m/%d/%Y %H:%M:%S", "%m/%d/%Y"]
+    assert config["language"]["column"] == "Language"
+    assert config["language"]["names"] == {"Hindi": "hi", "Kannada": "kn", "Marathi": "mr", "Telugu": "te",
+                                           "Odia": "or", "English": "en"}
+    assert config["language"]["default"] == "en"
 
 
 @pytest.mark.parametrize("block", [b for b in BLOCKS if b["config_type"] == "feedback_extraction"],

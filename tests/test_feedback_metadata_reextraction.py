@@ -110,7 +110,7 @@ def _install_fake_loaders(monkeypatch, config, saved):
     async def inputs(conn, submission_id, tenant_code):
         return {"rows": ROWS, "config_row": {"config": config, "id": "cfg-1"}, "closing_keys": (),
                 "questionnaire_version": None, "fingerprint": "fp", "identity": None,
-                "loaded_at": datetime(2026, 12, 21, tzinfo=timezone.utc), "session_type": "Youth_Voice"}
+                "loaded_at": datetime(2026, 12, 21, tzinfo=timezone.utc), "session_type": "Youth_Voice", "source": "mitra"}
 
     async def prompt_for_config(conn, cfg):
         return {"id": "prompt-3", "name": "Feedback Metadata Extraction - Youth",
@@ -227,6 +227,31 @@ def test_the_summary_keeps_category_labels_and_hashes_free_text():
 
 # ------------------------------------------------------------------------------------------------ activity / workflow
 
+async def _translation_finished(pool, submission_id, tenant_code):       # the guard of the translation step needs a real pool
+    return None
+
+
+def test_the_activity_refuses_a_session_whose_translation_is_not_finished_and_extracts_nothing(monkeypatch):
+    from temporalio.exceptions import ApplicationError
+    from temporalio.testing import ActivityEnvironment
+    called = []
+
+    async def not_finished(pool, submission_id, tenant_code):
+        return "The persona config lists the feedback_translation step but the translation of this submission is not finished"
+
+    async def fake(*args, **kwargs):
+        called.append(1)
+
+    monkeypatch.setattr(activity_module, "extract_submission", fake)
+    monkeypatch.setattr(activity_module, "db", SimpleNamespace(pool="POOL"))
+    monkeypatch.setattr(activity_module, "_translation_problem", not_finished)
+    with pytest.raises(ApplicationError) as caught:
+        asyncio.run(ActivityEnvironment().run(activity_module.feedback_metadata_reextraction_activity,
+                                              {"submission_id": "s1", "tenant_code": "mitra"}))
+    assert caught.value.non_retryable is True and caught.value.type == "TranslationNotFinishedError"
+    assert called == []                                # no LLM call, and nothing is overwritten
+
+
 def test_the_activity_skips_masking_never_marks_processing_and_honours_dry_run(monkeypatch):
     from temporalio.testing import ActivityEnvironment
     seen = {}
@@ -239,6 +264,7 @@ def test_the_activity_skips_masking_never_marks_processing_and_honours_dry_run(m
 
     monkeypatch.setattr(activity_module, "extract_submission", fake)
     monkeypatch.setattr(activity_module, "db", SimpleNamespace(pool="POOL"))
+    monkeypatch.setattr(activity_module, "_translation_problem", _translation_finished)
     out = asyncio.run(ActivityEnvironment().run(activity_module.feedback_metadata_reextraction_activity,
                                                 {"submission_id": "s1", "tenant_code": "mitra", "dry_run": True}))
     assert seen["skip_masking"] is True and seen["mark_processing"] is False and seen["write"] is False
@@ -254,6 +280,7 @@ def test_a_deterministic_failure_of_the_activity_is_not_retried(monkeypatch):
 
     monkeypatch.setattr(activity_module, "extract_submission", no_config)
     monkeypatch.setattr(activity_module, "db", SimpleNamespace(pool="POOL"))
+    monkeypatch.setattr(activity_module, "_translation_problem", _translation_finished)
     with pytest.raises(ApplicationError) as caught:
         asyncio.run(ActivityEnvironment().run(activity_module.feedback_metadata_reextraction_activity,
                                               {"submission_id": "s1", "tenant_code": "mitra"}))

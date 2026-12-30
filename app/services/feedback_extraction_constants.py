@@ -66,6 +66,17 @@ LABEL_UNCLEAR = "Unclear"                # an answer that cannot be put in one b
 LABEL_OUTSIDE_INDIA = "Outside India"    # a place that is not in India
 # A model answer that names one of these is a value that needs a person's look: the status is `unmapped`, not `extracted`.
 UNMAPPED_LABELS = (LABEL_UNMAPPED, LABEL_INVALID, LABEL_UNCLEAR)
+
+# Google Forms answers are the questionnaire's fixed options. Two income options end exactly on the edge of the next
+# band (the band is "up to but not including 66,000", the option says "25,000 - 66,000"), and the model often calls
+# them Unclear. For a Google Forms session only, when the model says Unclear and the numbers of the answer are exactly
+# the two numbers of one of these options, the code stores the band of the option. {field: {(low, high): band label}}
+GFORMS_OPTION_BANDS = {
+    "monthly_household_income": {
+        (25000.0, 66000.0): "\u2265 \u20b925,000 and < \u20b966,000",
+        (67000.0, 83000.0): "\u2265 \u20b966,000 and < \u20b983,000",
+    },
+}
 # In a multi-value field these labels stand alone: next to a real category they are dropped (the real answer wins).
 EXCLUSIVE_LABELS = (LABEL_PREFER_NOT_TO_SAY, LABEL_INVALID, LABEL_UNCLEAR, LABEL_UNMAPPED, "Unsure / don't know", LABEL_OUTSIDE_INDIA,
                     "Not specified")

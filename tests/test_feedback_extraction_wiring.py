@@ -20,6 +20,10 @@ from seed_support import extraction_config_v1
 ROOT = Path(__file__).resolve().parent.parent
 
 
+async def _no_translation_problem(pool, submission_id, tenant_code):   # CHANGED: new helper, the guard of the translation step
+    return None
+
+
 def _payload(steps):
     return {"submission_id": "s1", "tenant_code": "mitra", "process_steps": steps}
 
@@ -110,6 +114,7 @@ def test_the_activity_runs_inside_temporals_activity_environment_and_determinist
     from temporalio.testing import ActivityEnvironment
 
     monkeypatch.setattr(activity_module, "db", SimpleNamespace(pool="POOL"))
+    monkeypatch.setattr(activity_module, "_translation_problem", _no_translation_problem)   # CHANGED: guard stubbed (fake pool)
     params = {"submission_id": "s1", "tenant_code": "mitra", "analysis_type": STEP_NAME,
               "llm_model": None, "max_tokens": None, "llm_timeout_seconds": None}
 
@@ -154,6 +159,7 @@ def test_activity_passes_ids_and_overrides_and_marks_processing(monkeypatch):
 
     monkeypatch.setattr(activity_module, "extract_submission", fake_extract_submission)
     monkeypatch.setattr(activity_module, "db", SimpleNamespace(pool="POOL"))
+    monkeypatch.setattr(activity_module, "_translation_problem", _no_translation_problem)   # CHANGED: guard stubbed (fake pool)
 
     async def run():
         return await activity_module.feedback_metadata_extraction_activity({
@@ -174,6 +180,7 @@ def test_activity_rejects_a_foreign_analysis_type_and_reraises_core_errors(monke
         raise fx.ExtractionOutputError("bad")
     monkeypatch.setattr(activity_module, "extract_submission", failing)
     monkeypatch.setattr(activity_module, "db", SimpleNamespace(pool="POOL"))
+    monkeypatch.setattr(activity_module, "_translation_problem", _no_translation_problem)   # CHANGED: guard stubbed (fake pool)
     with pytest.raises(ValueError, match="cannot run analysis_type"):
         asyncio.run(activity_module.feedback_metadata_extraction_activity(
             {"submission_id": "s", "tenant_code": "mitra", "analysis_type": "thematic_classification"}))

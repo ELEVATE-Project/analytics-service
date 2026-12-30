@@ -2,8 +2,13 @@ import json
 import math
 import os
 from typing import Dict, Any, List
-from pydantic import Field, field_validator, model_validator
+from urllib.parse import urlsplit
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.services.loopback import is_loopback_host
+from app.services.taas_budget import (
+    BUDGET_GROUPS, BUDGET_MAX_SECONDS, BUDGET_TEXTS_PER_GROUP, worst_case_translation_seconds)
 
 ALLOWED_STORAGE_PROVIDERS = {"gcp", "aws", "azure", "oci"}
 # Which service answers every LLM call. One provider per running process, chosen here at startup.
@@ -138,6 +143,22 @@ class Settings(BaseSettings):
     # Opt-in debugging only: write the full prompt (DEBUG) and the provider's error body (ERROR) to the logs. The
     # prompt can hold respondents' words and the provider's error body can echo it, so this stays False in production.
     LLM_LOG_PAYLOADS: bool = Field(default=False)
+
+    # TaaS (Translation as a Service, a separate HTTP service in front of Bhashini and Google): the only service the
+    # feedback_translation step calls (the persona's `translation` block says `"service": "taas"`). TAAS_TOKEN is the
+    # calling service's bearer token (svc_...), a secret: a SecretStr, so it never shows in a repr, a log line or a validation
+    # error; read it only with .get_secret_value(). Empty URL, token or tenant is the default; a persona config that lists the
+    # step then fails the step with a safe message naming the missing variable (the other steps and personas are not affected).
+    # The timeout must be longer than TaaS's own request deadline (REQUEST_TIMEOUT_SECONDS, 120 by default);
+    # the batch size must not exceed TaaS's MAX_ITEMS_PER_REQUEST (200).
+    TAAS_URL: str = Field(default="")
+    TAAS_TOKEN: SecretStr = Field(default=SecretStr(""), repr=False)
+    TAAS_TENANT_ID: str = Field(default="")
+    TAAS_TIMEOUT_SECONDS: float = Field(default=150.0)
+    TAAS_MAX_RETRIES: int = Field(default=2)
+    TAAS_MAX_BATCH_SIZE: int = Field(default=100)
+    # Plaintext http:// to a host other than this machine is refused unless this is true (the token is in every request).
+    TAAS_ALLOW_INSECURE_HTTP: bool = Field(default=False)
 
     # SetFit Statement Categorization
     SETFIT_MODEL_ID: str = Field(default="")
@@ -327,6 +348,79 @@ class Settings(BaseSettings):
                         f"(for example global.openai.gpt-6-luna)."
                     )
         return self
+
+    @model_validator(mode="after")
+    def validate_taas_plan_fits_the_activity_deadline(self) -> "Settings":
+        """The translation activity saves its results only when every request is back, so the worst case of the request plan
+        (timeouts, retries and the batch size's number of requests) must fit its deadline; see app.services.taas_budget."""
+        worst = worst_case_translation_seconds(self.TAAS_TIMEOUT_SECONDS, self.TAAS_MAX_RETRIES, self.TAAS_MAX_BATCH_SIZE)
+        if worst > BUDGET_MAX_SECONDS:
+            raise ValueError(
+                f"TAAS_TIMEOUT_SECONDS={self.TAAS_TIMEOUT_SECONDS:g}, TAAS_MAX_RETRIES={self.TAAS_MAX_RETRIES} and "
+                f"TAAS_MAX_BATCH_SIZE={self.TAAS_MAX_BATCH_SIZE} allow the translation of one submission {worst} s in the worst case "
+                f"({BUDGET_GROUPS} groups of {BUDGET_TEXTS_PER_GROUP} texts, one request after another), more than the {BUDGET_MAX_SECONDS} s "
+                f"its activity may run. Lower the timeout or the retries, or raise the batch size.")
+        return self
+
+    @model_validator(mode="after")
+    def validate_taas_url_is_not_plaintext_over_a_network(self) -> "Settings":
+        """The token and the respondent text travel in every request: plaintext http:// is for the machine itself (loopback) unless
+        the operator accepts it with TAAS_ALLOW_INSECURE_HTTP=true (an in-network service such as http://taas:8000)."""
+        if self.TAAS_URL != "" and urlsplit(self.TAAS_URL).scheme.lower() == "http" and not self.TAAS_ALLOW_INSECURE_HTTP \
+                and not is_loopback_host(urlsplit(self.TAAS_URL).hostname):
+            raise ValueError(
+                "TAAS_URL is a plaintext http:// URL to a host other than this machine: the token and the respondents' answers "
+                "would travel unencrypted. Use https://, or set TAAS_ALLOW_INSECURE_HTTP=true to accept plain http for a "
+                "service inside your own network.")
+        return self
+
+    @field_validator("TAAS_URL")
+    @classmethod
+    def validate_taas_url(cls, v: str) -> str:
+        """Empty (not configured) or an http(s) URL with a host and nothing else: no credentials, query or fragment."""
+        if v == "":
+            return v
+        if v != v.strip():
+            raise ValueError("TAAS_URL must not start or end with whitespace")
+        try:
+            parts = urlsplit(v)
+            port = parts.port       # a bad port raises ValueError
+        except ValueError:
+            raise ValueError("TAAS_URL must be a valid http:// or https:// URL") from None
+        if parts.scheme.lower() not in ("http", "https") or parts.hostname is None:
+            raise ValueError("TAAS_URL must be an http:// or https:// URL with a host, for example https://taas.example.org")
+        if parts.username is not None or parts.password is not None or parts.query != "" or parts.fragment != "":
+            raise ValueError("TAAS_URL must not contain credentials, a query or a fragment")
+        del port
+        return v
+
+    @field_validator("TAAS_TENANT_ID")
+    @classmethod
+    def validate_taas_tenant_id(cls, v: str) -> str:
+        if v != v.strip():
+            raise ValueError("TAAS_TENANT_ID must not start or end with whitespace")
+        return v
+
+    @field_validator("TAAS_TIMEOUT_SECONDS")
+    @classmethod
+    def validate_taas_timeout(cls, v: float) -> float:
+        if not math.isfinite(v) or v <= 0 or v > 600:
+            raise ValueError("TAAS_TIMEOUT_SECONDS must be a positive number of seconds, at most 600")
+        return v
+
+    @field_validator("TAAS_MAX_RETRIES")
+    @classmethod
+    def validate_taas_max_retries(cls, v: int) -> int:
+        if v < 0 or v > 5:
+            raise ValueError("TAAS_MAX_RETRIES must be between 0 and 5 (the wait doubles on every retry)")
+        return v
+
+    @field_validator("TAAS_MAX_BATCH_SIZE")
+    @classmethod
+    def validate_taas_max_batch_size(cls, v: int) -> int:
+        if v < 1 or v > 200:
+            raise ValueError("TAAS_MAX_BATCH_SIZE must be between 1 and 200 (TaaS refuses more items in one request)")
+        return v
 
     @field_validator("PROCESS_CONFIG_STORY", "PROCESS_CONFIG_DISCUSSION")
     @classmethod

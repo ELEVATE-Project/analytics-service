@@ -25,7 +25,7 @@ from app.database.feedback_operations import (
     set_questionnaire_version,
 )
 from app.database.operations import insert_or_update_submission
-from seed_support import FEEDBACK_PROGRAM_NAME, PERSONAS, seed_config
+from seed_support import FEEDBACK_PROGRAM_NAME, GFORMS_PERSONAS, PERSONAS, seed_config
 
 DSN = pg_support.SERVER_URL
 pytestmark = pytest.mark.skipif(
@@ -426,7 +426,7 @@ def test_google_forms_configs_and_sessions_are_never_touched():
         gforms_cfg = [tuple(r.values()) for r in await conn.fetch(
             "SELECT v.* FROM config c JOIN config_version v ON v.config_id = c.id WHERE c.config_source = 'google_forms' "
             "ORDER BY v.id")]
-        assert len(gforms_cfg) == 3
+        assert len(gforms_cfg) == len(GFORMS_PERSONAS)   # CHANGED: was a pinned 3; one Google Forms config per persona of the seed (Educator added: 4)
         res = await set_questionnaire_version("Youth_Voice", "V2", V2_TEXT)
         assert res["restamp"]["sessions"] == 0                       # the form response is not a Mitra session
         assert (await _labels(conn))[g] == "V1"

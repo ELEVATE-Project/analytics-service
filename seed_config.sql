@@ -14,7 +14,10 @@
 --   * feedback_upload      / mitra         adapter conversation_rows: how to read a Mitra raw conversation CSV
 --                                          (one per persona)
 --   * feedback_upload      / google_forms  adapter wide_form: how to read a Google Forms wide CSV (Youth, Parent,
---                                          General Public)
+--                                          General Public, Educator; each with its V1 launch form(s) and its V2 form;
+--                                          the `translation` block and the feedback_translation process step are
+--                                          the translation settings: service taas = the TaaS service, which runs Bhashini; see
+--                                          docs/feedback-translation-plan.md)
 --   * feedback_extraction  / any           the metadata fields and bands of the LLM extraction and the
 --                                          prompt it uses (prompt_name, a row of seed_prompts.sql)
 --   * state_list           / any           the official states and the other names people use
@@ -254,7 +257,8 @@ SELECT '957b809a-028a-4139-8455-881d24696eb7'::uuid, 1, TRUE, $cfg$
   "timestamp_column": "Timestamp",
   "datetime": {
     "formats": [
-      "%m/%d/%Y %H:%M:%S"
+      "%m/%d/%Y %H:%M:%S",
+      "%m/%d/%Y"
     ],
     "fallback_timezone": "Asia/Kolkata"
   },
@@ -267,8 +271,18 @@ SELECT '957b809a-028a-4139-8455-881d24696eb7'::uuid, 1, TRUE, $cfg$
   ],
   "language": {
     "default": "en",
+    "column": "Language",
+    "names": {
+      "Hindi": "hi",
+      "Kannada": "kn",
+      "Marathi": "mr",
+      "Telugu": "te",
+      "Odia": "or",
+      "English": "en"
+    },
     "script_detect": {
-      "kn": "[\\u0C80-\\u0CFF]"
+      "kn": "[\\u0C80-\\u0CFF]",
+      "hi": "[\\u0900-\\u097F]"
     },
     "detect_kinds": [
       "open"
@@ -280,10 +294,180 @@ SELECT '957b809a-028a-4139-8455-881d24696eb7'::uuid, 1, TRUE, $cfg$
       "questions": [
         {
           "headers": [
-            "How old are you?"
+            "How old are you?",
+            "ನಿಮ್ಮ ವಯಸ್ಸು ಎಷ್ಟು?"
           ],
           "question_key": "AGE_IDENTIFICATION",
           "text": "How old are you?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "What is your gender?",
+            "ನಿಮ್ಮ ಲಿಂಗ ಯಾವುದು?"
+          ],
+          "question_key": "GENDER_IDENTIFICATION",
+          "text": "What is your gender?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "Which state do you stay in?",
+            "ನೀವು ಯಾವ ರಾಜ್ಯದಲ್ಲಿ ವಾಸಿಸುತ್ತಿದ್ದೀರಿ?"
+          ],
+          "question_key": "STATE_IDENTIFICATION",
+          "text": "Which state do you stay in?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "Which district do you stay in?",
+            "ನೀವು ಯಾವ ಜಿಲ್ಲೆಯಲ್ಲಿ ವಾಸಿಸುತ್ತಿದ್ದೀರಿ?"
+          ],
+          "question_key": "DISTRICT_IDENTIFICATION",
+          "text": "Which district do you stay in?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "Right now, are you studying, working, or doing something else?",
+            "ಪ್ರಸ್ತುತ ನೀವು ವ್ಯಾಸಂಗ ಮಾಡುತ್ತಿದ್ದೀರಾ, ಕೆಲಸ ಮಾಡುತ್ತಿದ್ದೀರಾ ಅಥವಾ ಬೇರೇನಾದರೂ ಮಾಡುತ್ತಿದ್ದೀರಾ?"
+          ],
+          "question_key": "CURRENT_STATUS",
+          "text": "Right now, are you studying, working, or doing something else?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "If you are studying, what class/ course are you studying?",
+            "ನೀವು ವ್ಯಾಸಂಗ ಮಾಡುತ್ತಿದ್ದರೆ, ಯಾವ ತರಗತಿ / ಕೋರ್ಸ್\u200cನಲ್ಲಿದ್ದೀರಿ?"
+          ],
+          "question_key": "CURRENT_STATUS",
+          "text": "If you are studying, what class/ course are you studying?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "Did you or are you attending a government, government-aided or private education institution?",
+            "What type of school / college did you attend or are attending?",
+            "ನಿಮ್ಮ ಶಾಲೆ ಅಥವಾ ಕಾಲೇಜು (ಪ್ರಸ್ತುತ ಅಥವಾ ಹಿಂದಿನದ್ದು) ಸರ್ಕಾರಿ, ಸರ್ಕಾರಿ ಅನುದಾನಿತ, ಅಥವಾ ಖಾಸಗಿಯೇ?"
+          ],
+          "question_key": "SCHOOL_TYPE",
+          "text": "Did you or are you attending a government, government-aided or private education institution?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "What is your average annual household income?",
+            "ಕುಟುಂಬದ ಸರಾಸರಿ ವಾರ್ಷಿಕ ಆದಾಯ ಎಷ್ಟು?"
+          ],
+          "question_key": "HOUSEHOLD_INCOME",
+          "text": "What is your average annual household income?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "Do you have any disabilities?",
+            "ನಿಮಗೆ ಯಾವುದೇ ರೀತಿಯ ಅಂಗವಿಕಲತೆ / ದಿವ್ಯಾಂಗತೆ ಇದೆಯೇ?"
+          ],
+          "question_key": "DISABILITY_STATUS",
+          "text": "Do you have any disabilities?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "If you said yes to the above question and if you are comfortable sharing, what kind of disability it is?",
+            "ಮೇಲಿನ ಪ್ರಶ್ನೆಗೆ ನಿಮ್ಮ ಉತ್ತರ 'ಹೌದು' ಎಂದಿದ್ದರೆ ಮತ್ತು ತಿಳಿಸಲು ನಿಮಗೆ ಇಚ್ಛೆಯಿದ್ದರೆ, ಅದು ಯಾವ ರೀತಿಯ ಅಂಗವಿಕಲತೆ?"
+          ],
+          "question_key": "DISABILITY_STATUS",
+          "text": "If you said yes to the above question and if you are comfortable sharing, what kind of disability it is?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "When you think about your future or when you grow up, what do you want your life and work to look like?",
+            "ನಿಮ್ಮ ಭವಿಷ್ಯದ ಬಗ್ಗೆ ಯೋಚಿಸಿದಾಗ, ನೀವು ಎಂತಹ ಕೆಲಸ ಮತ್ತು ಜೀವನಶೈಲಿಯನ್ನು ಬಯಸುತ್ತೀರಿ?"
+          ],
+          "question_key": "FUTURE_LIFE_AND_WORK_VISION",
+          "text": "When you think about your future or when you grow up, what do you want your life and work to look like?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "Do you feel confident that you can achieve the work and life you want?",
+            "ನೀವು ಬಯಸುವ ಕೆಲಸ ಮತ್ತು ಜೀವನವನ್ನು ಸಾಧಿಸಲು ಸಾಧ್ಯ ಎಂಬ ಆತ್ಮವಿಶ್ವಾಸ ನಿಮಗಿದೆಯೇ?"
+          ],
+          "question_key": "CONFIDENCE",
+          "text": "Do you feel confident that you can achieve the work and life you want?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "What do you think you have to learn or do to achieve the future you want?",
+            "ನಿಮ್ಮ ಕನಸಿನ ಭವಿಷ್ಯವನ್ನು ಸಾಧಿಸಲು ನೀವು ಏನನ್ನು ಮಾಡಬೇಕು ಅಥವಾ ಕಲಿಯಬೇಕು ಎಂದು ಭಾವಿಸುತ್ತೀರಿ?"
+          ],
+          "question_key": "LEARNING_NEEDS_FOR_FUTURE",
+          "text": "What do you think you have to learn or do to achieve the future you want?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "For the things you just mentioned, are you getting the chance to learn them right now?",
+            "Out of the things you just mentioned, are you getting the chance to learn them right now?",
+            "ನೀವು ಈಗಷ್ಟೇ ತಿಳಿಸಿದ ವಿಷಯಗಳನ್ನು ಕಲಿಯುವ ಅವಕಾಶ ನಿಮಗೆ ಪ್ರಸ್ತುತ ಸಿಗುತ್ತಿದೆಯೇ?"
+          ],
+          "question_key": "CHANCE_TO_LEARN_NOW",
+          "text": "For the things you just mentioned, are you getting the chance to learn them right now?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "Can you give examples of what or who helped you learn and build these skills?",
+            "ಈ ಕೌಶಲ್ಯಗಳನ್ನು ಕಲಿತು ಬೆಳೆಯಲು ನಿಮಗೆ ಸಹಾಯ ಮಾಡಿದ ವ್ಯಕ್ತಿ ಅಥವಾ ವಿಷಯ ಯಾವುದು? ಒಂದು ಉದಾಹರಣೆಯೊಂದಿಗೆ ತಿಳಿಸಿ."
+          ],
+          "question_key": "CHANCE_TO_LEARN_NOW",
+          "text": "Can you give examples of what or who helped you learn and build these skills?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "What more could your school, college, community, friends, or family do to support you?",
+            "ನಿಮ್ಮ ಬೆಳವಣಿಗೆಗೆ ಸಹಾಯ ಮಾಡಲು ನಿಮ್ಮ ಶಾಲೆ, ಕಾಲೇಜು, ಸ್ನೇಹಿತರು ಅಥವಾ ಮನೆಯವರಿಂದ ಇನ್ನು ಎಂತಹ ಬೆಂಬಲವನ್ನು ನೀವು ನಿರೀಕ್ಷಿಸುತ್ತೀರಿ"
+          ],
+          "question_key": "SUPPORT_FROM_ENVIRONMENT",
+          "text": "What more could your school, college, community, friends, or family do to support you?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "When you have questions about how to prepare for your future, who do you talk to or where do you get this information from?",
+            "ನಿಮ್ಮ ಭವಿಷ್ಯದ ಸಿದ್ಧತೆಯ ಬಗ್ಗೆ ಮನಸ್ಸಿನಲ್ಲಿ ಪ್ರಶ್ನೆ ಅಥವಾ ಗೊಂದಲಗಳಿದ್ದಾಗ, ನೀವು ಯಾರೊಂದಿಗೆ ಮಾತನಾಡುತ್ತೀರಿ?"
+          ],
+          "question_key": "ADVICE_AND_INFORMATION_SOURCES",
+          "text": "When you have questions about how to prepare for your future, who do you talk to or where do you get this information from?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "Is there something you would like to do to help make learning and education better for young people like you in the future?",
+            "ನಿಮ್ಮಂತೆಯೇ ಇರುವ ಇತರ ಯುವಜನರ ಶಿಕ್ಷಣ ಮತ್ತು ಕಲಿಕೆಯನ್ನು ಉತ್ತಮಗೊಳಿಸಲು ನೀವು ಏನ್ನಾದರೂ ಮಾಡಲು ಬಯಸುತ್ತೀರಾ?"
+          ],
+          "question_key": "ADDITIONAL_COMMENTS",
+          "text": "Is there something you would like to do to help make learning and education better for young people like you in the future?",
+          "kind": "open"
+        }
+      ],
+      "questionnaire_version": "V1"
+    },
+    "youth_v2": {
+      "name": "Youth (V2, persona-wise consolidated sheet)",
+      "questions": [
+        {
+          "headers": [
+            "Can you please tell me your age?"
+          ],
+          "question_key": "AGE_IDENTIFICATION",
+          "text": "Can you please tell me your age?",
           "kind": "metadata"
         },
         {
@@ -312,120 +496,223 @@ SELECT '957b809a-028a-4139-8455-881d24696eb7'::uuid, 1, TRUE, $cfg$
         },
         {
           "headers": [
-            "Right now, are you studying, working, or doing something else?"
+            "Please select the option that best describes what you are currently doing."
           ],
           "question_key": "CURRENT_STATUS",
-          "text": "Right now, are you studying, working, or doing something else?",
+          "text": "Please select the option that best describes what you are currently doing.",
           "kind": "metadata"
         },
         {
           "headers": [
-            "If you are studying, what class/ course are you studying?"
-          ],
-          "question_key": "CURRENT_STATUS",
-          "text": "If you are studying, what class/ course are you studying?",
-          "kind": "metadata"
-        },
-        {
-          "headers": [
-            "Did you or are you attending a government, government-aided or private education institution?"
+            "Where did you or are you currently studying?"
           ],
           "question_key": "SCHOOL_TYPE",
-          "text": "Did you or are you attending a government, government-aided or private education institution?",
+          "text": "Where did you or are you currently studying?",
           "kind": "metadata"
         },
         {
           "headers": [
-            "What is your average annual household income?"
+            "How much does your family generally earn in a month?"
           ],
           "question_key": "HOUSEHOLD_INCOME",
-          "text": "What is your average annual household income?",
+          "text": "How much does your family generally earn in a month?",
           "kind": "metadata"
         },
         {
           "headers": [
-            "Do you have any disabilities?"
+            "Do you have any disabilities? Knowing this will help us understand your experiences better."
           ],
           "question_key": "DISABILITY_STATUS",
-          "text": "Do you have any disabilities?",
+          "text": "Do you have any disabilities? Knowing this will help us understand your experiences better.",
           "kind": "metadata"
         },
         {
           "headers": [
-            "If you said yes to the above question and if you are comfortable sharing, what kind of disability it is?"
+            "What course or stream are you in?"
+          ],
+          "question_key": "COURSE_STREAM",
+          "text": "What course or stream are you in?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "Please specify:"
+          ],
+          "question_key": "PLEASE_SPECIFY",
+          "text": "Please specify:",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "If you are comfortable sharing, could you share what kind of disability it is?"
           ],
           "question_key": "DISABILITY_STATUS",
-          "text": "If you said yes to the above question and if you are comfortable sharing, what kind of disability it is?",
+          "text": "If you are comfortable sharing, could you share what kind of disability it is?",
           "kind": "metadata"
         },
         {
           "headers": [
-            "When you think about your future or when you grow up, what do you want your life and work to look like?"
+            "Thank you for telling me about your background. Now, we'd love to know more on your thoughts about the future. What do you want to be when you're older?"
           ],
-          "question_key": "FUTURE_LIFE_AND_WORK_VISION",
-          "text": "When you think about your future or when you grow up, what do you want your life and work to look like?",
+          "question_key": "CAREER_ASPIRATION",
+          "text": "Thank you for telling me about your background. Now, we'd love to know more on your thoughts about the future. What do you want to be when you're older?",
           "kind": "open"
         },
         {
           "headers": [
-            "Do you feel confident that you can achieve the work and life you want?"
+            "And what kind of a lifestyle would you like to have?"
+          ],
+          "question_key": "LIFESTYLE_ASPIRATION",
+          "text": "And what kind of a lifestyle would you like to have?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "What would be your ideal monthly income?"
+          ],
+          "question_key": "IDEAL_MONTHLY_INCOME",
+          "text": "What would be your ideal monthly income?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "How confident are you feeling about achieving what you just shared?"
           ],
           "question_key": "CONFIDENCE",
-          "text": "Do you feel confident that you can achieve the work and life you want?",
+          "text": "How confident are you feeling about achieving what you just shared?",
           "kind": "open"
         },
         {
           "headers": [
-            "What do you think you have to learn or do to achieve the future you want?"
+            "Which are 3 most important skills you think you would need to learn to achieve the future you want?"
           ],
           "question_key": "LEARNING_NEEDS_FOR_FUTURE",
-          "text": "What do you think you have to learn or do to achieve the future you want?",
+          "text": "Which are 3 most important skills you think you would need to learn to achieve the future you want?",
           "kind": "open"
         },
         {
           "headers": [
-            "For the things you just mentioned, are you getting the chance to learn them right now?",
-            "Out of the things you just mentioned, are you getting the chance to learn them right now?"
+            "To what extent are you getting the chance to learn the skills you shared above?"
           ],
           "question_key": "CHANCE_TO_LEARN_NOW",
-          "text": "For the things you just mentioned, are you getting the chance to learn them right now?",
+          "text": "To what extent are you getting the chance to learn the skills you shared above?",
           "kind": "open"
         },
         {
           "headers": [
-            "Can you give examples of what or who helped you learn and build these skills?"
+            "What are some challenges or difficulties that you might face in achieving the future that you shared about?"
           ],
-          "question_key": "CHANCE_TO_LEARN_NOW",
-          "text": "Can you give examples of what or who helped you learn and build these skills?",
+          "question_key": "FUTURE_CHALLENGES",
+          "text": "What are some challenges or difficulties that you might face in achieving the future that you shared about?",
           "kind": "open"
         },
         {
           "headers": [
-            "What more could your school, college, community, friends, or family do to support you?"
+            "If you could change one thing about your school or college experience what would it be?"
           ],
-          "question_key": "SUPPORT_FROM_ENVIRONMENT",
-          "text": "What more could your school, college, community, friends, or family do to support you?",
+          "question_key": "SCHOOL_EXPERIENCE_CHANGE",
+          "text": "If you could change one thing about your school or college experience what would it be?",
           "kind": "open"
         },
         {
           "headers": [
-            "When you have questions about how to prepare for your future, who do you talk to or where do you get this information from?"
-          ],
-          "question_key": "ADVICE_AND_INFORMATION_SOURCES",
-          "text": "When you have questions about how to prepare for your future, who do you talk to or where do you get this information from?",
-          "kind": "open"
-        },
-        {
-          "headers": [
-            "Is there something you would like to do to help make learning and education better for young people like you in the future?"
+            "As a final thought we would love to know, what's one thing you would like to do to help make education better for young people like you?"
           ],
           "question_key": "ADDITIONAL_COMMENTS",
-          "text": "Is there something you would like to do to help make learning and education better for young people like you in the future?",
+          "text": "As a final thought we would love to know, what's one thing you would like to do to help make education better for young people like you?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "How are you getting to learn these skills? Please share some examples."
+          ],
+          "question_key": "SKILL_LEARNING_SOURCES",
+          "text": "How are you getting to learn these skills? Please share some examples.",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "If you are willing, can you tell us a bit more about why you feel that way?"
+          ],
+          "question_key": "REASON_FOR_FEELING",
+          "text": "If you are willing, can you tell us a bit more about why you feel that way?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "Which of the following do you experience in your classroom and school/college? (Tick all the boxes that are true)"
+          ],
+          "question_key": "CLASSROOM_EXPERIENCE",
+          "text": "Which of the following do you experience in your classroom and school/college? (Tick all the boxes that are true)",
           "kind": "open"
         }
       ],
-      "questionnaire_version": "V1"
+      "questionnaire_version": "V2"
     }
+  },
+  "translation": {
+    "service": "taas",
+    "translation": {
+      "provider": "bhashini",
+      "model": "bhashini/bodhan/Indic-trans-v4"
+    },
+    "transliteration": {
+      "provider": "bhashini",
+      "model": "ai4bharat/indicxlit--cpu-fsv2"
+    },
+    "glossary": "off",
+    "location": {
+      "STATE_IDENTIFICATION": "translate",
+      "DISTRICT_IDENTIFICATION": "transliterate"
+    },
+    "option_dictionary": {
+      "hi": {
+        "12-15 साल": "12-15 years",
+        "16-21 साल": "16-21 years",
+        "22-25 साल": "22-25 years",
+        "आर्ट्स (बीए या एमए)": "Arts (BA or MA)",
+        "कुछ हद तक आत्मविश्वास है": "There is some confidence",
+        "नहीं": "No",
+        "पक्का नहीं कह सकते": "Can't say for sure",
+        "पता नहीं": "Don't know",
+        "पुरुष": "Male",
+        "प्राइवेट स्कूल": "Private school",
+        "बहुत आत्मविश्वास है": "There is a lot of confidence",
+        "महिला": "Female",
+        "विज्ञान": "Science",
+        "शारीरिक दिव्यांगता": "Physical disability",
+        "सरकारी स्कूल": "Government school",
+        "स्कूल में, कक्षा 11-12": "In school, class 11-12",
+        "स्कूल में, कक्षा 6-10": "In school, classes 6-10",
+        "हाँ": "Yes",
+        "₹25,000 प्रति माह से कम": "Less than ₹25,000 per month",
+        "₹25,000 से ₹66,000 प्रति माह के बीच": "Between ₹25,000 and ₹66,000 per month"
+      },
+      "kn": {
+        "16-21 ವರ್ಷಗಳು": "16-21 years",
+        "3 ಲಕ್ಷಕ್ಕಿಂತ ಕಡಿಮೆ": "Less than 3 lakhs",
+        "ಇತರೆ": "Other",
+        "ಇಲ್ಲ": "No",
+        "ಉದ್ಯೋಗ / ಕೆಲಸ": "Job / Work",
+        "ಖಚಿತವಿಲ್ಲ": "Not sure",
+        "ಖಾಸಗಿ": "Private",
+        "ಖಾಸಗಿ ಶಾಲೆ": "Private school",
+        "ತಿಂಗಳಿಗೆ ₹25,000 ಕ್ಕಿಂತ ಕಡಿಮೆ": "Less than ₹25,000 per month",
+        "ತುಂಬಾ ವಿಶ್ವಾಸವಿದೆ": "There is a lot of confidence",
+        "ಪುರುಷ": "Male",
+        "ಮಹಿಳೆ": "Female",
+        "ವಿಜ್ಞಾನ": "Science",
+        "ಶಾಲೆಯಲ್ಲಿ, 11-12ನೇ ತರಗತಿ": "In school, 11th-12th grade",
+        "ಸರ್ಕಾರಿ": "Government",
+        "ಸರ್ಕಾರಿ ಅನುದಾನಿತ ಶಾಲೆ": "Government aided school",
+        "ಸ್ವಲ್ಪ ಮಟ್ಟಿಗೆ ವಿಶ್ವಾಸವಿದೆ": "There is a little bit of confidence",
+        "ಸ್ವಲ್ಪಮಟ್ಟಿಗೆ": "Little bit",
+        "ಹೇಳಲು ಇಷ್ಟವಿಲ್ಲ": "Don't want to say",
+        "ಹೌದು": "Yes"
+      }
+    },
+    "romanized_weak": "convert_checked",
+    "max_attempts": 3
   },
   "max_csv_upload_bytes": 104857600,
   "ingestion_schema": {
@@ -444,7 +731,6 @@ SELECT '957b809a-028a-4139-8455-881d24696eb7'::uuid, 1, TRUE, $cfg$
         "data.questionnaireVersion",
         "data.language",
         "data.completionStatus",
-        "data.submissionDate",
         "data.messages"
       ],
       "optional": [
@@ -454,7 +740,8 @@ SELECT '957b809a-028a-4139-8455-881d24696eb7'::uuid, 1, TRUE, $cfg$
         "tags.leaderCategoryName",
         "tags.source",
         "data.botId",
-        "data.botName"
+        "data.botName",
+        "data.submissionDate"
       ]
     },
     "update": {
@@ -480,6 +767,9 @@ SELECT '957b809a-028a-4139-8455-881d24696eb7'::uuid, 1, TRUE, $cfg$
     }
   },
   "process_steps": [
+    {
+      "name": "feedback_translation"
+    },
     {
       "name": "feedback_metadata_extraction"
     }
@@ -639,7 +929,8 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
   "timestamp_column": "Timestamp",
   "datetime": {
     "formats": [
-      "%m/%d/%Y %H:%M:%S"
+      "%m/%d/%Y %H:%M:%S",
+      "%m/%d/%Y"
     ],
     "fallback_timezone": "Asia/Kolkata"
   },
@@ -652,8 +943,18 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
   ],
   "language": {
     "default": "en",
+    "column": "Language",
+    "names": {
+      "Hindi": "hi",
+      "Kannada": "kn",
+      "Marathi": "mr",
+      "Telugu": "te",
+      "Odia": "or",
+      "English": "en"
+    },
     "script_detect": {
-      "kn": "[\\u0C80-\\u0CFF]"
+      "kn": "[\\u0C80-\\u0CFF]",
+      "hi": "[\\u0900-\\u097F]"
     },
     "detect_kinds": [
       "open"
@@ -665,7 +966,10 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
       "questions": [
         {
           "headers": [
-            "Which State do you stay in?"
+            "Which State do you stay in?",
+            "आप किस राज्य में रहते हैं?",
+            "ನೀವು ಯಾವ ರಾಜ್ಯದಲ್ಲಿ ವಾಸಿಸುತ್ತಿದ್ದೀರಿ?",
+            "நீங்கள் எந்த மாநிலத்தில் வசிக்கிறீர்கள்?"
           ],
           "question_key": "STATE_IDENTIFICATION",
           "text": "Which State do you stay in?",
@@ -673,7 +977,10 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
         },
         {
           "headers": [
-            "Please tell us the name of the district where you child attends school"
+            "Please tell us the name of the district where you child attends school",
+            "कृपया उस ज़िले का नाम बताइए जहाँ आपका बच्चा स्कूल जाता है",
+            "ನಿಮ್ಮ ಮಗು ಶಾಲೆಗೆ ಹೋಗುವ ಜಿಲ್ಲೆಯ ಹೆಸರನ್ನು ದಯವಿಟ್ಟು ತಿಳಿಸಿ",
+            "உங்கள் குழந்தை படிக்கும் பள்ளி இருக்கும் மாவட்டத்தின் பெயரைக் குறிப்பிடவும்:"
           ],
           "question_key": "DISTRICT_IDENTIFICATION",
           "text": "Please tell us the name of the district where you child attends school",
@@ -681,7 +988,10 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
         },
         {
           "headers": [
-            "Are you the child's mother, father or guardian?"
+            "Are you the child's mother, father or guardian?",
+            "आप बच्चे की माँ हैं, पिता हैं या अभिभावक?",
+            "ನೀವು ಮಗುವಿನ ತಾಯಿ, ತಂದೆ ಅಥವಾ ಪೋಷಕರೇ (ಪಾಲಕರು)?",
+            "நீங்கள் குழந்தையின் தாய், தந்தை அல்லது காப்பாளரா (பாதுகாவலர்)?"
           ],
           "question_key": "RESPONDENT_RELATION",
           "text": "Are you the child's mother, father or guardian?",
@@ -689,7 +999,11 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
         },
         {
           "headers": [
-            "Does your child study in government school or private school?"
+            "Does your child study in government school or private school?",
+            "What type of school / college does your child study in?",
+            "आपका बच्चा किस तरह के स्कूल / कॉलेज में पढ़ता है?",
+            "ನಿಮ್ಮ ಮಗು ಸರ್ಕಾರಿ ಶಾಲೆಯಲ್ಲೋ ಅಥವಾ ಖಾಸಗಿ ಶಾಲೆಯಲ್ಲೋ ಕಲಿಯುತ್ತಿದೆಯೇ?",
+            "உங்கள் குழந்தை அரசு பள்ளியிலா அல்லது தனியார் பள்ளியிலா படிக்கிறது?"
           ],
           "question_key": "SCHOOL_TYPE",
           "text": "Does your child study in government school or private school?",
@@ -697,7 +1011,9 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
         },
         {
           "headers": [
-            "In which class/grade does your child study?"
+            "In which class/grade does your child study?",
+            "आपका बच्चा किस कक्षा में पढ़ता है?",
+            "உங்கள் குழந்தை எந்த வகுப்பில் படிக்கிறது?"
           ],
           "question_key": "CHILD_CLASS",
           "text": "In which class/grade does your child study?",
@@ -705,7 +1021,10 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
         },
         {
           "headers": [
-            "Did you get an opportunity to go to school? If yes, up to which class did you study?"
+            "Did you get an opportunity to go to school? If yes, up to which class did you study?",
+            "क्या आपको स्कूल जाने का मौका मिला? अगर हाँ, तो आपने किस कक्षा तक पढ़ाई की?",
+            "ನೀವು ವಿದ್ಯಾಭ್ಯಾಸಕ್ಕೆ ಶಾಲೆಗೆ ಹೋಗುವ ಅವಕಾಶ ಸಿಕ್ಕಿತ್ತೇ? ಹೌದಾದರೆ, ನೀವು ಎಷ್ಟನೇ ತರಗತಿಯವರೆಗೆ ಓದಿದ್ದೀರಿ?",
+            "உங்களுக்குப் பள்ளிக்குச் சென்று படிக்கும் வாய்ப்பு கிடைத்ததா? ஆம் என்றால், நீங்கள் எந்த வகுப்பு வரை படித்தீர்கள்?"
           ],
           "question_key": "PARENT_EDUCATION",
           "text": "Did you get an opportunity to go to school? If yes, up to which class did you study?",
@@ -713,7 +1032,10 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
         },
         {
           "headers": [
-            "Over the last 6 months, how many times have you visited your child's school?"
+            "Over the last 6 months, how many times have you visited your child's school?",
+            "पिछले 6 महीनों में आप कितनी बार अपने बच्चे के स्कूल गए हैं?",
+            "ಕಳೆದ 6 ತಿಂಗಳುಗಳಲ್ಲಿ, ನೀವು ಎಷ್ಟು ಬಾರಿ ನಿಮ್ಮ ಮಗುವಿನ ಶಾಲೆಗೆ ಭೇಟಿ ನೀಡಿದ್ದೀರಿ?",
+            "கடந்த 6 மாதங்களில், உங்கள் குழந்தையின் பள்ளிக்கு எத்தனை முறை சென்றிருக்கிறீர்கள்?"
           ],
           "question_key": "SCHOOL_VISIT_FREQUENCY",
           "text": "Over the last 6 months, how many times have you visited your child's school?",
@@ -721,7 +1043,10 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
         },
         {
           "headers": [
-            "Why do you usually visit your child's school?"
+            "Why do you usually visit your child's school?",
+            "आप आमतौर पर अपने बच्चे के स्कूल क्यों जाते हैं?",
+            "ನೀವು ಸಾಮಾನ್ಯವಾಗಿ ನಿಮ್ಮ ಮಗುವಿನ ಶಾಲೆಗೆ ಏಕೆ ಭೇಟಿ ನೀಡುತ್ತೀರಿ?",
+            "பொதுவாக, உங்கள் குழந்தையின் பள்ளிக்கு எதற்காகச் செல்கிறீர்கள்?"
           ],
           "question_key": "SCHOOL_VISIT_REASONS",
           "text": "Why do you usually visit your child's school?",
@@ -729,10 +1054,165 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
         },
         {
           "headers": [
-            "How satisfied are you with how your child is doing in studies? Please provide reasons why you think so"
+            "How satisfied are you with how your child is doing in studies? Please provide reasons why you think so",
+            "आपका बच्चा पढ़ाई में जैसा कर रहा है, उससे आप कितने संतुष्ट हैं? कृपया बताइए कि आप ऐसा क्यों सोचते हैं",
+            "ನಿಮ್ಮ ಮಗು ಓದಿನಲ್ಲಿ ಮಾಡುತ್ತಿರುವ ಪ್ರಗತಿಯ ಬಗ್ಗೆ ನಿಮಗೆ ಎಷ್ಟು ತೃಪ್ತಿಯಿದೆ? ಹಾಗೆ ಅನಿಸಲು ಕಾರಣಗಳನ್ನು ತಿಳಿಸಿ",
+            "உங்கள் குழந்தையின் படிப்பைப் பற்றி நீங்கள் எவ்வளவு திருப்தியாக இருக்கிறீர்கள்? அதற்கான காரணங்களையும் கூறவும்:"
           ],
           "question_key": "ACADEMIC_PROGRESS_SATISFACTION",
           "text": "How satisfied are you with how your child is doing in studies? Please provide reasons why you think so",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "When your child grows up, what kind of work and life do you wish they will have?",
+            "जब आपका बच्चा बड़ा होगा, तो आप उसके लिए कैसा काम और कैसी ज़िंदगी चाहते हैं?",
+            "ನಿಮ್ಮ ಮಗು ದೊಡ್ಡವನಾದ/ಳಾದ ಮೇಲೆ, ಅವರು ಎಂತಹ ಕೆಲಸ ಮತ್ತು ಜೀವನವನ್ನು ಹೊಂದಿರಬೇಕೆಂದು ನೀವು ಬಯಸುತ್ತೀರಿ?",
+            "உங்கள் குழந்தை வளரும்போது, அவர்களுக்கு என்ன மாதிரியான வேலையும் வாழ்க்கையும் அமைய வேண்டும் என்று விரும்புகிறீர்கள்?"
+          ],
+          "question_key": "FUTURE_ASPIRATION",
+          "text": "When your child grows up, what kind of work and life do you wish they will have?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "What are 2-3 things you would like to see improved in your child's school/college, to better prepare them for their future?",
+            "ऐसी 2-3 चीज़ें कौन सी हैं जिनमें आप अपने बच्चे के स्कूल/कॉलेज में सुधार देखना चाहेंगे, ताकि वह अपने भविष्य के लिए बेहतर तैयार हो सके?",
+            "ನಿಮ್ಮ ಮಗುವನ್ನು ಅವರ ಭವಿಷ್ಯಕ್ಕಾಗಿ ಉತ್ತಮವಾಗಿ ಸಿದ್ಧಪಡಿಸಲು, ಅವರ ಶಾಲೆ/ಕಾಲೇಜಿನಲ್ಲಿ ಸುಧಾರಿಸಬೇಕಾದ 2-3 ವಿಷಯಗಳು ಯಾವುವು?",
+            "உங்கள் குழந்தையின் எதிர்காலத்திற்குச் சிறந்த முறையில் தயார்படுத்த, அவர்களின் பள்ளி அல்லது கல்லூரியில் மேம்படுத்தப்பட வேண்டிய 2-3 விஷயங்கள் எவை?"
+          ],
+          "question_key": "SCHOOL_IMPROVEMENTS",
+          "text": "What are 2-3 things you would like to see improved in your child's school/college, to better prepare them for their future?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "What are 2-3 things that will make the school more safe and welcoming for your child?",
+            "ऐसी 2-3 चीज़ें कौन सी हैं जो स्कूल को आपके बच्चे के लिए ज़्यादा सुरक्षित और अपनापन भरा बनाएँगी?",
+            "ನಿಮ್ಮ ಪ್ರಕಾರ, ಮಗುವಿಗೆ ಶಾಲೆ ಇನ್ನೂ ಹೆಚ್ಚು ಸುರಕ್ಷಿತ ಮತ್ತು ಪ್ರೀತಿಯ ವಾತಾವರಣದಿಂದ ಕೂಡಿರಲು ಸಹಾಯ ಮಾಡುವ 2-3 ವಿಷಯಗಳು ಯಾವುವು?",
+            "பள்ளியை உங்கள் குழந்தைக்குப் பாதுகாப்பானதாகவும், மகிழ்ச்சியானதாகவும் மாற்றும் 2-3 விஷயங்கள் எவை?"
+          ],
+          "question_key": "SAFE_AND_WELCOMING_SCHOOL",
+          "text": "What are 2-3 things that will make the school more safe and welcoming for your child?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "What all do you do at home to support your child's learning?",
+            "अपने बच्चे की पढ़ाई में साथ देने के लिए आप घर पर क्या-क्या करते हैं?",
+            "ನಿಮ್ಮ ಮಗುವಿನ ಕಲಿಕೆಗೆ ಬೆಂಬಲ ನೀಡಲು ನೀವು ಮನೆಯಲ್ಲಿ ಏನೆಲ್ಲಾ ಕಾರ್ಯಗಳು ಮಾಡುತ್ತೀರಿ?",
+            "உங்கள் குழந்தையின் படிப்புக்கு உதவ, வீட்டில் நீங்கள் என்னென்ன செய்கிறீர்கள்?"
+          ],
+          "question_key": "HOME_LEARNING_SUPPORT",
+          "text": "What all do you do at home to support your child's learning?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "Many parents find it hard to help their child's education. Is it hard or easy for you? Why or why not?",
+            "कई माता-पिता को अपने बच्चे की पढ़ाई में मदद करना मुश्किल लगता है। आपके लिए यह मुश्किल है या आसान? क्यों?",
+            "ಅನೇಕ ಪೋಷಕರಿಗೆ ತಮ್ಮ ಮಗುವಿನ ಶಿಕ್ಷಣಕ್ಕೆ ಸಹಾಯ ಮಾಡುವುದು ಕಷ್ಟವೆನಿಸುತ್ತದೆ. ನಿಮಗೆ ಇದು ಕಷ್ಟವೇ ಅಥವಾ ಸುಲಭವೇ? ಏಕೆ?",
+            "பல பெற்றோருக்குத் தங்கள் குழந்தையின் கல்விக்கு உதவுவது கடினமாக உள்ளது. உங்களுக்கு இது கடினமாக உள்ளதா அல்லது எளிதாக உள்ளதா? ஏன்?"
+          ],
+          "question_key": "SUPPORT_EASE",
+          "text": "Many parents find it hard to help their child's education. Is it hard or easy for you? Why or why not?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "What is one thing that would help your child most to reach the future they want?",
+            "ऐसी कौन सी एक चीज़ है जो आपके बच्चे को उसका मनचाहा भविष्य पाने में सबसे ज़्यादा मदद करेगी?",
+            "ನಿಮ್ಮ ಮಗು ತಮ್ಮಿಷ್ಟದ ಭವಿಷ್ಯವನ್ನು ತಲುಪಲು ಅವರಿಗೆ ಅತ್ಯಂತ ಹೆಚ್ಚು ನೆರವಾಗುವ ಒಂದು ವಿಷಯ ಯಾವುದು?",
+            "உங்கள் குழந்தை விரும்பும் எதிர்காலத்தை அடைய, அவர்களுக்கு மிகவும் உதவக்கூடிய ஒரு விஷயம் என்ன என்று நீங்கள் நினைக்கிறீர்கள்?"
+          ],
+          "question_key": "KEY_SUPPORT_FOR_FUTURE",
+          "text": "What is one thing that would help your child most to reach the future they want?",
+          "kind": "open"
+        }
+      ],
+      "questionnaire_version": "V1"
+    },
+    "parent_v2": {
+      "name": "Parent (V2, persona-wise consolidated sheet)",
+      "questions": [
+        {
+          "headers": [
+            "Which state does your child stay in?"
+          ],
+          "question_key": "STATE_IDENTIFICATION",
+          "text": "Which state does your child stay in?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "Which district does your child stay in?"
+          ],
+          "question_key": "DISTRICT_IDENTIFICATION",
+          "text": "Which district does your child stay in?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "What is your relationship to the child?"
+          ],
+          "question_key": "RESPONDENT_RELATION",
+          "text": "What is your relationship to the child?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "Which school or college does your child or did your child study in?"
+          ],
+          "question_key": "SCHOOL_TYPE",
+          "text": "Which school or college does your child or did your child study in?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "What is your child's gender?"
+          ],
+          "question_key": "CHILD_GENDER",
+          "text": "What is your child's gender?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "In which class does your child study?"
+          ],
+          "question_key": "CHILD_CLASS",
+          "text": "In which class does your child study?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "Does your child have any disability? Knowing this will help us understand your experiences better."
+          ],
+          "question_key": "CHILD_DISABILITY",
+          "text": "Does your child have any disability? Knowing this will help us understand your experiences better.",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "Did you get an opportunity to go to school or college? If yes, till where did you study?"
+          ],
+          "question_key": "PARENT_EDUCATION",
+          "text": "Did you get an opportunity to go to school or college? If yes, till where did you study?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "How satisfied are you with how your child is learning and growing in school or college?"
+          ],
+          "question_key": "ACADEMIC_PROGRESS_SATISFACTION",
+          "text": "How satisfied are you with how your child is learning and growing in school or college?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "Please share why you think so"
+          ],
+          "question_key": "SATISFACTION_REASON",
+          "text": "Please share why you think so",
           "kind": "open"
         },
         {
@@ -745,47 +1225,79 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
         },
         {
           "headers": [
-            "What are 2-3 things you would like to see improved in your child's school/college, to better prepare them for their future?"
+            "Which are the top three skills you think young people need to do well in the future?"
+          ],
+          "question_key": "LEARNING_NEEDS_FOR_FUTURE",
+          "text": "Which are the top three skills you think young people need to do well in the future?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "What changes would you like to see in schools or colleges to better prepare your children for their future?"
           ],
           "question_key": "SCHOOL_IMPROVEMENTS",
-          "text": "What are 2-3 things you would like to see improved in your child's school/college, to better prepare them for their future?",
+          "text": "What changes would you like to see in schools or colleges to better prepare your children for their future?",
           "kind": "open"
         },
         {
           "headers": [
-            "What are 2-3 things that will make the school more safe and welcoming for your child?"
+            "What all are you currently doing to support your child's future?"
           ],
-          "question_key": "SAFE_AND_WELCOMING_SCHOOL",
-          "text": "What are 2-3 things that will make the school more safe and welcoming for your child?",
+          "question_key": "FUTURE_SUPPORT_ACTIONS",
+          "text": "What all are you currently doing to support your child's future?",
           "kind": "open"
         },
         {
           "headers": [
-            "What all do you do at home to support your child's learning?"
-          ],
-          "question_key": "HOME_LEARNING_SUPPORT",
-          "text": "What all do you do at home to support your child's learning?",
-          "kind": "open"
-        },
-        {
-          "headers": [
-            "Many parents find it hard to help their child's education. Is it hard or easy for you? Why or why not?"
-          ],
-          "question_key": "SUPPORT_EASE",
-          "text": "Many parents find it hard to help their child's education. Is it hard or easy for you? Why or why not?",
-          "kind": "open"
-        },
-        {
-          "headers": [
-            "What is one thing that would help your child most to reach the future they want?"
+            "As a final thought, what do you think would help your child most to have a successful future?"
           ],
           "question_key": "KEY_SUPPORT_FOR_FUTURE",
-          "text": "What is one thing that would help your child most to reach the future they want?",
+          "text": "As a final thought, what do you think would help your child most to have a successful future?",
           "kind": "open"
         }
       ],
-      "questionnaire_version": "V1"
+      "questionnaire_version": "V2"
     }
+  },
+  "translation": {
+    "service": "taas",
+    "translation": {
+      "provider": "bhashini",
+      "model": "bhashini/bodhan/Indic-trans-v4"
+    },
+    "transliteration": {
+      "provider": "bhashini",
+      "model": "ai4bharat/indicxlit--cpu-fsv2"
+    },
+    "glossary": "off",
+    "location": {
+      "STATE_IDENTIFICATION": "translate",
+      "DISTRICT_IDENTIFICATION": "transliterate"
+    },
+    "option_dictionary": {
+      "hi": {
+        "कुछ हद तक संतुष्ट": "Somewhat satisfied",
+        "कोई दिव्यांगता नहीं": "No disability",
+        "ग्रेजुएशन (बैचलर डिग्री)": "Graduation (Bachelor's degree)",
+        "पिता": "Father",
+        "प्राइवेट": "Private",
+        "बहुत संतुष्ट": "Very satisfied",
+        "माँ": "Mother",
+        "लड़का": "Boy",
+        "सरकारी": "Government",
+        "हायर सेकेंडरी (कक्षा 11 से 12)": "Higher Secondary (Classes 11 to 12)"
+      },
+      "kn": {
+        "ಖಾಸಗಿ ಶಾಲೆ": "Private school",
+        "ತಂದೆ": "Father",
+        "ತಾಯಿ": "Mother",
+        "ಪೋಷಕರು /ಪಾಲಕರು": "Parents / Guardians",
+        "ಸರ್ಕಾರಿ ಅನುದಾನಿತ ಶಾಲೆ": "Government aided school",
+        "ಸರ್ಕಾರಿ ಶಾಲೆ": "Government school"
+      }
+    },
+    "romanized_weak": "convert_checked",
+    "max_attempts": 3
   },
   "max_csv_upload_bytes": 104857600,
   "ingestion_schema": {
@@ -804,7 +1316,6 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
         "data.questionnaireVersion",
         "data.language",
         "data.completionStatus",
-        "data.submissionDate",
         "data.messages"
       ],
       "optional": [
@@ -814,7 +1325,8 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
         "tags.leaderCategoryName",
         "tags.source",
         "data.botId",
-        "data.botName"
+        "data.botName",
+        "data.submissionDate"
       ]
     },
     "update": {
@@ -840,6 +1352,9 @@ SELECT '34bd6a47-1f76-4760-bf45-bea23bea72be'::uuid, 1, TRUE, $cfg$
     }
   },
   "process_steps": [
+    {
+      "name": "feedback_translation"
+    },
     {
       "name": "feedback_metadata_extraction"
     }
@@ -999,7 +1514,8 @@ SELECT '6543fdb5-8d6e-4929-ae6e-576d7237f38a'::uuid, 1, TRUE, $cfg$
   "timestamp_column": "Timestamp",
   "datetime": {
     "formats": [
-      "%m/%d/%Y %H:%M:%S"
+      "%m/%d/%Y %H:%M:%S",
+      "%m/%d/%Y"
     ],
     "fallback_timezone": "Asia/Kolkata"
   },
@@ -1012,8 +1528,18 @@ SELECT '6543fdb5-8d6e-4929-ae6e-576d7237f38a'::uuid, 1, TRUE, $cfg$
   ],
   "language": {
     "default": "en",
+    "column": "Language",
+    "names": {
+      "Hindi": "hi",
+      "Kannada": "kn",
+      "Marathi": "mr",
+      "Telugu": "te",
+      "Odia": "or",
+      "English": "en"
+    },
     "script_detect": {
-      "kn": "[\\u0C80-\\u0CFF]"
+      "kn": "[\\u0C80-\\u0CFF]",
+      "hi": "[\\u0900-\\u097F]"
     },
     "detect_kinds": [
       "open"
@@ -1025,7 +1551,9 @@ SELECT '6543fdb5-8d6e-4929-ae6e-576d7237f38a'::uuid, 1, TRUE, $cfg$
       "questions": [
         {
           "headers": [
-            "How old are you?"
+            "How old are you?",
+            "आपकी उम्र क्या है?",
+            "ನಿಮ್ಮ ವಯಸ್ಸು ಎಷ್ಟು?"
           ],
           "question_key": "AGE_IDENTIFICATION",
           "text": "How old are you?",
@@ -1033,12 +1561,110 @@ SELECT '6543fdb5-8d6e-4929-ae6e-576d7237f38a'::uuid, 1, TRUE, $cfg$
         },
         {
           "headers": [
-            "What is your gender?"
+            "What is your gender?",
+            "आपका जेंडर क्या है?",
+            "ನಿಮ್ಮ ಲಿಂಗ ಯಾವುದು?"
           ],
           "question_key": "GENDER_IDENTIFICATION",
           "text": "What is your gender?",
           "kind": "metadata"
         },
+        {
+          "headers": [
+            "Which state do you stay in?",
+            "आप किस राज्य में रहते हैं?",
+            "ನೀವು ಯಾವ ರಾಜ್ಯದಲ್ಲಿ ವಾಸಿಸುತ್ತಿದ್ದೀರಿ?"
+          ],
+          "question_key": "STATE_IDENTIFICATION",
+          "text": "Which state do you stay in?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "Which district do you stay in?",
+            "आप किस ज़िले में रहते हैं?",
+            "ನೀವು ಯಾವ ಜಿಲ್ಲೆಯಲ್ಲಿ ವಾಸಿಸುತ್ತಿದ್ದೀರಿ?"
+          ],
+          "question_key": "DISTRICT_IDENTIFICATION",
+          "text": "Which district do you stay in?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "What do you currently do - your work or occupation?",
+            "आप अभी क्या करते हैं - आपका काम या पेशा?",
+            "ಪ್ರಸ್ತುತ ನೀವು ಏನು ಮಾಡುತ್ತಿದ್ದೀರಿ – ನಿಮ್ಮ ಕೆಲಸ ಅಥವಾ ಉದ್ಯೋಗ ಯಾವುದು?"
+          ],
+          "question_key": "CURRENT_STATUS",
+          "text": "What do you currently do - your work or occupation?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "How is life different for young people today compared to when you were younger?",
+            "जब आप छोटे थे, उसकी तुलना में आज के युवाओं की ज़िंदगी कैसे अलग है?",
+            "ನೀವು ಚಿಕ್ಕವರಾಗಿದ್ದಾಗಿನ ಕಾಲಕ್ಕೆ ಹೋಲಿಸಿದರೆ, ಇಂದಿನ ಯುವಜನರ ಜೀವನ ಹೇಗೆ ಭಿನ್ನವಾಗಿದೆ?"
+          ],
+          "question_key": "DEFFERENCE",
+          "text": "How is life different for young people today compared to when you were younger?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "What do you think young people need to learn or experience to thrive in the future?",
+            "आपके हिसाब से भविष्य में फलने-फूलने के लिए युवाओं को क्या सीखने या अनुभव करने की ज़रूरत है?",
+            "ಭವಿಷ್ಯದಲ್ಲಿ ಯಶಸ್ವಿಯಾಗಲು ಯುವಜನರು ಏನನ್ನು ಕಲಿಯಬೇಕು ಅಥವಾ ಯಾವ ಅನುಭವಗಳನ್ನು ಪಡೆಯಬೇಕು ಎಂದು ನೀವು ಭಾವಿಸುತ್ತೀರಿ?"
+          ],
+          "question_key": "LEARNING_NEEDS_FOR_FUTURE",
+          "text": "What do you think young people need to learn or experience to thrive in the future?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "Where do you think they can get these skills and experiences?",
+            "आपके हिसाब से ये हुनर और अनुभव उन्हें कहाँ से मिल सकते हैं?",
+            "ಈ ಕೌಶಲ್ಯಗಳು ಮತ್ತು ಅನುಭವಗಳನ್ನು ಅವರು ಎಲ್ಲಿ ಪಡೆಯಬಹುದು ಎಂದು ನೀವು ಭಾವಿಸುತ್ತೀರಿ?"
+          ],
+          "question_key": "LEARNING_NEEDS_FOR_FUTURE",
+          "text": "Where do you think they can get these skills and experiences?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "What is your one biggest hope for young people around you?",
+            "अपने आसपास के युवाओं के लिए आपकी एक सबसे बड़ी उम्मीद क्या है?",
+            "ನಿಮ್ಮ ಸುತ್ತಮುತ್ತಲಿನ ಯುವಜನರ ಬಗ್ಗೆ ನಿಮ್ಮ ಒಂದು ದೊಡ್ಡ ಆಶಯ ಯಾವುದು?"
+          ],
+          "question_key": "HOPE",
+          "text": "What is your one biggest hope for young people around you?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "What is your one biggest worry for young people around you?",
+            "अपने आसपास के युवाओं के लिए आपकी एक सबसे बड़ी चिंता क्या है?",
+            "ನಿಮ್ಮ ಸುತ್ತಮುತ್ತಲಿನ ಯುವಜನರ ಬಗ್ಗೆ ನಿಮ್ಮ ಒಂದು ದೊಡ್ಡ ಆತಂಕ ಯಾವುದು?"
+          ],
+          "question_key": "WORRY",
+          "text": "What is your one biggest worry for young people around you?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "What do you think you can do to help young people achieve the future they want?",
+            "आपके हिसाब से युवाओं को उनका मनचाहा भविष्य पाने में मदद करने के लिए आप क्या कर सकते हैं?",
+            "ಯುವಜನರು, ತಾವು ಬಯಸುವ ಭವಿಷ್ಯವನ್ನು ಸಾಧಿಸಲು ಸಹಾಯ ಮಾಡಲು ನೀವು ಏನು ಮಾಡಬಹುದು ಎಂದು ಭಾವಿಸುತ್ತೀರಿ?"
+          ],
+          "question_key": "ACHIEVE",
+          "text": "What do you think you can do to help young people achieve the future they want?",
+          "kind": "open"
+        }
+      ],
+      "questionnaire_version": "V1"
+    },
+    "general_public_v2": {
+      "name": "General Public (V2, persona-wise consolidated sheet)",
+      "questions": [
         {
           "headers": [
             "Which state do you stay in?"
@@ -1053,6 +1679,22 @@ SELECT '6543fdb5-8d6e-4929-ae6e-576d7237f38a'::uuid, 1, TRUE, $cfg$
           ],
           "question_key": "DISTRICT_IDENTIFICATION",
           "text": "Which district do you stay in?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "What is your gender?"
+          ],
+          "question_key": "GENDER_IDENTIFICATION",
+          "text": "What is your gender?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "What is your age?"
+          ],
+          "question_key": "AGE_IDENTIFICATION",
+          "text": "What is your age?",
           "kind": "metadata"
         },
         {
@@ -1073,18 +1715,10 @@ SELECT '6543fdb5-8d6e-4929-ae6e-576d7237f38a'::uuid, 1, TRUE, $cfg$
         },
         {
           "headers": [
-            "What do you think young people need to learn or experience to thrive in the future?"
+            "Which are the top 3 skills you think young people need to learn to thrive in the future?"
           ],
           "question_key": "LEARNING_NEEDS_FOR_FUTURE",
-          "text": "What do you think young people need to learn or experience to thrive in the future?",
-          "kind": "open"
-        },
-        {
-          "headers": [
-            "Where do you think they can get these skills and experiences?"
-          ],
-          "question_key": "LEARNING_NEEDS_FOR_FUTURE",
-          "text": "Where do you think they can get these skills and experiences?",
+          "text": "Which are the top 3 skills you think young people need to learn to thrive in the future?",
           "kind": "open"
         },
         {
@@ -1105,15 +1739,43 @@ SELECT '6543fdb5-8d6e-4929-ae6e-576d7237f38a'::uuid, 1, TRUE, $cfg$
         },
         {
           "headers": [
-            "What do you think you can do to help young people achieve the future they want?"
+            "What do you think you can do to help young people have a successful future?"
           ],
           "question_key": "ACHIEVE",
-          "text": "What do you think you can do to help young people achieve the future they want?",
+          "text": "What do you think you can do to help young people have a successful future?",
           "kind": "open"
         }
       ],
-      "questionnaire_version": "V1"
+      "questionnaire_version": "V2"
     }
+  },
+  "translation": {
+    "service": "taas",
+    "translation": {
+      "provider": "bhashini",
+      "model": "bhashini/bodhan/Indic-trans-v4"
+    },
+    "transliteration": {
+      "provider": "bhashini",
+      "model": "ai4bharat/indicxlit--cpu-fsv2"
+    },
+    "glossary": "off",
+    "location": {
+      "STATE_IDENTIFICATION": "translate",
+      "DISTRICT_IDENTIFICATION": "transliterate"
+    },
+    "option_dictionary": {
+      "hi": {
+        "पुरुष": "Male",
+        "महिला": "Female"
+      },
+      "kn": {
+        "ಪುರುಷ": "Male",
+        "ಮಹಿಳೆ": "Female"
+      }
+    },
+    "romanized_weak": "convert_checked",
+    "max_attempts": 3
   },
   "max_csv_upload_bytes": 104857600,
   "ingestion_schema": {
@@ -1132,7 +1794,6 @@ SELECT '6543fdb5-8d6e-4929-ae6e-576d7237f38a'::uuid, 1, TRUE, $cfg$
         "data.questionnaireVersion",
         "data.language",
         "data.completionStatus",
-        "data.submissionDate",
         "data.messages"
       ],
       "optional": [
@@ -1142,7 +1803,8 @@ SELECT '6543fdb5-8d6e-4929-ae6e-576d7237f38a'::uuid, 1, TRUE, $cfg$
         "tags.leaderCategoryName",
         "tags.source",
         "data.botId",
-        "data.botName"
+        "data.botName",
+        "data.submissionDate"
       ]
     },
     "update": {
@@ -1168,6 +1830,9 @@ SELECT '6543fdb5-8d6e-4929-ae6e-576d7237f38a'::uuid, 1, TRUE, $cfg$
     }
   },
   "process_steps": [
+    {
+      "name": "feedback_translation"
+    },
     {
       "name": "feedback_metadata_extraction"
     }
@@ -1310,6 +1975,242 @@ SELECT '4bc09524-71e3-4f0e-95b9-9d936e6e8697'::uuid, 1, TRUE, $cfg$
 $cfg$::jsonb, 'seed', 'Initial format'
 WHERE EXISTS (SELECT 1 FROM config WHERE id = '4bc09524-71e3-4f0e-95b9-9d936e6e8697'::uuid)
   AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '4bc09524-71e3-4f0e-95b9-9d936e6e8697'::uuid)
+ON CONFLICT (config_id, version) DO NOTHING;
+
+-- CONFIG feedback_upload google_forms Educator_Voice
+INSERT INTO config (id, config_source, name, config_type, program_id, tenant_code, leader_id, session_type, bot_id, bot_name)
+SELECT '89045df6-eaf9-44f5-8c6a-6500c393a7cf'::uuid, 'google_forms', 'Educator form CSV validator', 'feedback_upload', 'b09ca040-f2cb-4c31-b0a8-07ce0acb69a2'::uuid, 'mitra', NULL, 'Educator_Voice', NULL, NULL
+WHERE EXISTS (SELECT 1 FROM tenant WHERE code = 'mitra')
+  AND EXISTS (SELECT 1 FROM programs WHERE id = 'b09ca040-f2cb-4c31-b0a8-07ce0acb69a2'::uuid)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO config_version (config_id, version, is_active, config, created_by, change_note)
+SELECT '89045df6-eaf9-44f5-8c6a-6500c393a7cf'::uuid, 1, TRUE, $cfg$
+{
+  "session_type": "Educator_Voice",
+  "adapter": "wide_form",
+  "timestamp_column": "Timestamp",
+  "datetime": {
+    "formats": [
+      "%m/%d/%Y %H:%M:%S",
+      "%m/%d/%Y"
+    ],
+    "fallback_timezone": "Asia/Kolkata"
+  },
+  "default_completion": "COMPLETED",
+  "ignored_columns": [
+    "Email Address"
+  ],
+  "ignored_column_patterns": [
+    "^Column \\d+$"
+  ],
+  "language": {
+    "default": "en",
+    "column": "Language",
+    "names": {
+      "Hindi": "hi",
+      "Kannada": "kn",
+      "Marathi": "mr",
+      "Telugu": "te",
+      "Odia": "or",
+      "English": "en"
+    },
+    "script_detect": {
+      "kn": "[\\u0C80-\\u0CFF]",
+      "hi": "[\\u0900-\\u097F]"
+    },
+    "detect_kinds": [
+      "open"
+    ]
+  },
+  "forms": {
+    "educator_v2": {
+      "name": "Educator (V2, persona-wise consolidated sheet)",
+      "questions": [
+        {
+          "headers": [
+            "Which state do you stay in?"
+          ],
+          "question_key": "STATE_IDENTIFICATION",
+          "text": "Which state do you stay in?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "Which district do you stay in?"
+          ],
+          "question_key": "DISTRICT_IDENTIFICATION",
+          "text": "Which district do you stay in?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "What is your gender?"
+          ],
+          "question_key": "GENDER_IDENTIFICATION",
+          "text": "What is your gender?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "What type of institution do you teach in?"
+          ],
+          "question_key": "INSTITUTION_TYPE",
+          "text": "What type of institution do you teach in?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "What age group do you teach?"
+          ],
+          "question_key": "TEACHING_LEVEL",
+          "text": "What age group do you teach?",
+          "kind": "metadata"
+        },
+        {
+          "headers": [
+            "When you think about the students you teach today, what aspirations do you have for their future?"
+          ],
+          "question_key": "STUDENT_ASPIRATIONS",
+          "text": "When you think about the students you teach today, what aspirations do you have for their future?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "Which are the top 3 skills you think young people need to thrive in the future?"
+          ],
+          "question_key": "LEARNING_NEEDS_FOR_FUTURE",
+          "text": "Which are the top 3 skills you think young people need to thrive in the future?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "Do you think our schools, curriculum are able to build these skills in children today?"
+          ],
+          "question_key": "SCHOOL_SKILL_BUILDING",
+          "text": "Do you think our schools, curriculum are able to build these skills in children today?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "What changes would you like to see in schools or colleges to better prepare your children for their future?"
+          ],
+          "question_key": "SCHOOL_IMPROVEMENTS",
+          "text": "What changes would you like to see in schools or colleges to better prepare your children for their future?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "What worries you most about the future of India's youth?"
+          ],
+          "question_key": "WORRY",
+          "text": "What worries you most about the future of India's youth?",
+          "kind": "open"
+        },
+        {
+          "headers": [
+            "Lastly, what would you need as an educator, to better support your students for their future?"
+          ],
+          "question_key": "EDUCATOR_SUPPORT_NEEDS",
+          "text": "Lastly, what would you need as an educator, to better support your students for their future?",
+          "kind": "open"
+        }
+      ],
+      "questionnaire_version": "V2"
+    }
+  },
+  "translation": {
+    "service": "taas",
+    "translation": {
+      "provider": "bhashini",
+      "model": "bhashini/bodhan/Indic-trans-v4"
+    },
+    "transliteration": {
+      "provider": "bhashini",
+      "model": "ai4bharat/indicxlit--cpu-fsv2"
+    },
+    "glossary": "off",
+    "location": {
+      "STATE_IDENTIFICATION": "translate",
+      "DISTRICT_IDENTIFICATION": "transliterate"
+    },
+    "option_dictionary": {
+      "hi": {
+        "पुरुष": "Male",
+        "महिला": "Female"
+      },
+      "kn": {
+        "ಪುರುಷ": "Male",
+        "ಮಹಿಳೆ": "Female"
+      }
+    },
+    "romanized_weak": "convert_checked",
+    "max_attempts": 3
+  },
+  "max_csv_upload_bytes": 104857600,
+  "ingestion_schema": {
+    "create": {
+      "required": [
+        "submissionId",
+        "submissionType",
+        "sessionId",
+        "tenantCode",
+        "eventType",
+        "eventPublishedAt",
+        "tags.programId",
+        "tags.leaderCategoryId",
+        "data.source",
+        "data.sessionType",
+        "data.questionnaireVersion",
+        "data.language",
+        "data.completionStatus",
+        "data.messages"
+      ],
+      "optional": [
+        "tags.state",
+        "tags.district",
+        "tags.programName",
+        "tags.leaderCategoryName",
+        "tags.source",
+        "data.botId",
+        "data.botName",
+        "data.submissionDate"
+      ]
+    },
+    "update": {
+      "required": [
+        "submissionId",
+        "submissionType",
+        "sessionId",
+        "tenantCode",
+        "eventType",
+        "eventPublishedAt"
+      ],
+      "newValuesNoEmpty": true
+    },
+    "delete": {
+      "required": [
+        "submissionId",
+        "submissionType",
+        "sessionId",
+        "tenantCode",
+        "eventType",
+        "eventPublishedAt"
+      ]
+    }
+  },
+  "process_steps": [
+    {
+      "name": "feedback_translation"
+    },
+    {
+      "name": "feedback_metadata_extraction"
+    }
+  ]
+}
+$cfg$::jsonb, 'seed', 'Initial format'
+WHERE EXISTS (SELECT 1 FROM config WHERE id = '89045df6-eaf9-44f5-8c6a-6500c393a7cf'::uuid)
+  AND NOT EXISTS (SELECT 1 FROM config_version WHERE config_id = '89045df6-eaf9-44f5-8c6a-6500c393a7cf'::uuid)
 ON CONFLICT (config_id, version) DO NOTHING;
 
 -- =========================================================================

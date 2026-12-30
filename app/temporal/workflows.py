@@ -22,9 +22,20 @@ with workflow.unsafe.imports_passed_through():
         feedback_metadata_reextraction_activity,
         feedback_termination_backfill_activity,
     )
+    from app.temporal.feedback_translation_activity import feedback_translation_activity, translation_activity_timeout_seconds
     from app.services.feedback_extraction_constants import extraction_activity_timeout_seconds
-    from app.services.feedback_config_validation import FEEDBACK_PROCESS_STEP_NAMES
+    from app.services.feedback_config_validation import (
+        FEEDBACK_PROCESS_STEP_NAMES,
+        FEEDBACK_TRANSLATION_STEP,
+    )
     from app.config import settings
+
+def _is_translation_setup_failure(error: BaseException) -> bool:
+    """True when the translation activity failed with a TranslationSetupError (through the ActivityError's cause): a missing or
+    rejected token, a persona config that cannot be used. Retrying cannot help until someone repairs it, and it must not use up
+    the submission's retry attempts either: the retry that follows the repair has to be able to run."""
+    return getattr(getattr(error, "cause", None), "type", None) == "TranslationSetupError"
+
 
 def _failure_stages(error: BaseException) -> Optional[list]:
     """The stage list the extraction activity attached to its failure (ApplicationError details `{"stages": [...]}`,
@@ -209,7 +220,31 @@ class ConfigDrivenProcessingWorkflow:
                     completed_steps.append("statement_category")
                     workflow.logger.info(f"Completed workflow step: '{step_name}' with status: {status_val}")
 
-                elif step_name in FEEDBACK_PROCESS_STEP_NAMES:      # the registry the config validator uses (today: the extraction step)
+                elif step_name == FEEDBACK_TRANSLATION_STEP:
+                    # Google Forms only, BEFORE the extraction step (the config validator enforces the order). One
+                    # activity: a few TaaS batches per language and method, run one after another. One request that
+                    # hangs takes (TAAS_MAX_RETRIES + 1) x TAAS_TIMEOUT_SECONDS plus the waits between the attempts
+                    # (453 s with the defaults), so the budget is four of those, at least 30 minutes (see
+                    # translation_activity_timeout_seconds). The activity does not heartbeat, so there is no
+                    # heartbeat timeout. When an answer cannot be translated the activity raises (non-retryable) and
+                    # this workflow stops here, so PII masking and extraction never see untranslated text.
+                    res = await workflow.execute_activity(
+                        feedback_translation_activity,
+                        {
+                            "submission_id": submission_id,
+                            "tenant_code": tenant_code,
+                            "analysis_type": step_name,
+                        },
+                        start_to_close_timeout=timedelta(seconds=translation_activity_timeout_seconds()),
+                        retry_policy=retry_policy
+                    )
+                    status_val = res.get("status", "success") if isinstance(res, dict) else "success"
+                    steps_execution[idx]["status"] = status_val
+                    steps_execution[idx]["completed_timestamp"] = workflow.now().isoformat()
+                    completed_steps.append(step_name)
+                    workflow.logger.info(f"Completed workflow step: '{step_name}' with status: {status_val}")
+
+                elif step_name in FEEDBACK_PROCESS_STEP_NAMES:      # the registry the config validator uses (the extraction step; the translation step is handled above)
                     # The activity budget follows the effective LLM timeout (the step's llm_timeout_seconds, else the
                     # global one) plus a margin, bounded (workflow code cannot read the extraction config); the activity
                     # clamps a longer `llm.timeout_seconds` of that config to the budget and logs a warning. A step
@@ -290,6 +325,10 @@ class ConfigDrivenProcessingWorkflow:
             # Carry forward the retry_attempt counter from process_status (already claimed upon dispatch)
             prior_process_status = payload.get("process_status") or {}
             retry_attempt = prior_process_status.get("retry_attempt") or 1
+            if _is_translation_setup_failure(e):
+                # a setup problem (token, config) is not an attempt of the submission: give back the one claimed on dispatch
+                # (the same as a config failure, which records no retry_attempt at all), so the retry after the repair is not refused
+                retry_attempt = max(retry_attempt - 1, 0)
 
             # Update status to 'failed' with error details
             await workflow.execute_activity(

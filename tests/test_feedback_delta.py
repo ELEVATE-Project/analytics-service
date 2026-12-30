@@ -477,7 +477,7 @@ def test_gforms_skipped_responses_go_to_dlq_with_row_numbers_status_still_succes
     h = _gforms_harness(monkeypatch)
     headers = _gforms_headers("Youth")
     good = ["10/2/2026 10:00:01"] + ["fine"] * len(headers)
-    blank_timestamp = [""] + ["x"] * len(headers)
+    blank_timestamp = ["not a date"] + ["x"] * len(headers)   # CHANGED: a BLANK timestamp now loads; a value that matches no format is still skipped
     no_answers = ["10/2/2026 10:00:03"] + [""] * len(headers)
     lines = [",".join(["Timestamp"] + [f'"{c}"' for c in headers])]
     lines += [",".join(f'"{c}"' for c in r) for r in (good, blank_timestamp, no_answers)]

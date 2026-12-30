@@ -57,3 +57,10 @@ venv.bak/
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Secrets and respondent data (never commit)
+*accessKeys*.csv
+.env.*
+!.env.example
+*.pem
+.vscode/

@@ -45,12 +45,19 @@ def test_every_mitra_seed_carries_the_three_settings(persona):
     assert "expect_stages" not in config  # optional, never seeded
 
 
-@pytest.mark.parametrize("persona", ["Youth", "Parent", "General Public"])
+@pytest.mark.parametrize("persona", ["Youth", "Parent", "General Public", "Educator"])  # CHANGED: Educator added (new seed block)
 def test_every_google_forms_seed_carries_the_three_settings(persona):
     config = gforms_config_v1(persona)
     validate_feedback_config_keys(config)
-    assert config["process_steps"] == [{"name": "feedback_metadata_extraction"}]
-    assert config["ingestion_schema"] == DEFAULT_INGESTION_SCHEMA
+    # CHANGED: translation runs before extraction on Google Forms
+    assert config["process_steps"] == [{"name": "feedback_translation"}, {"name": "feedback_metadata_extraction"}]
+    assert isinstance(config["translation"], dict)   # CHANGED: the block the translation step needs (validate_feedback_config_keys checked its content)
+    # CHANGED: a wide_form response may have no timestamp: data.submissionDate moved from create.required to create.optional,
+    # everything else is the default schema
+    expected = copy.deepcopy(DEFAULT_INGESTION_SCHEMA)
+    expected["create"]["required"].remove("data.submissionDate")
+    expected["create"]["optional"].append("data.submissionDate")
+    assert config["ingestion_schema"] == expected
 
 
 def test_defaults_are_fresh_copies():
@@ -170,8 +177,9 @@ def test_steps_accept_the_supported_step_with_its_overrides():
     assert validate_process_steps([{"name": FEEDBACK_METADATA_EXTRACTION_STEP}])
 
 
-def test_the_step_registry_is_the_extraction_step():
-    assert FEEDBACK_PROCESS_STEP_NAMES == (FEEDBACK_METADATA_EXTRACTION_STEP,)
+def test_the_step_registry_is_the_translation_then_the_extraction_step():
+    # CHANGED: the registry gained feedback_translation (Google Forms translation, docs/feedback-translation-plan.md)
+    assert FEEDBACK_PROCESS_STEP_NAMES == ("feedback_translation", FEEDBACK_METADATA_EXTRACTION_STEP)
 
 
 def test_empty_steps_are_valid():
@@ -253,7 +261,8 @@ def test_adapter_is_delegated_to_its_owner_and_the_settable_keys_are_listed():
         validate_feedback_config_keys(config)
     assert "adapter" in config_setting_problems(config)
     assert set(SETTABLE_CONFIG_KEYS) == {"adapter", "max_csv_upload_bytes", "ingestion_schema", "process_steps",
-                                         "expect_stages", "column_map", "completion_map"}
+                                         "expect_stages", "column_map", "completion_map",
+                                         "translation"}   # CHANGED: translation added
 
 
 # expect_stages --------------------------------------------------------------------------------

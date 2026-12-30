@@ -47,6 +47,7 @@ from app.services.feedback_config_validation import (
     SETTABLE_CONFIG_KEYS,
     config_setting_problems,
     validate_config_value,
+    validate_ingestion_schema_config,
     validate_process_steps,
 )
 from app.services.feedback_constants import (
@@ -54,6 +55,7 @@ from app.services.feedback_constants import (
     ADAPTER_WIDE_FORM,
     CONFIG_KEY_ADAPTER,
     CONFIG_KEY_EXPECT_STAGES,
+    CONFIG_KEY_INGESTION_SCHEMA,
     CONFIG_KEY_PROCESS_STEPS,
     CONFIG_TYPE_FEEDBACK_UPLOAD,
     FEEDBACK_REPORT_TYPE,
@@ -1202,8 +1204,10 @@ async def set_feedback_config_value(
         if key in REQUIRED_FEEDBACK_CONFIG_KEYS:
             optional = [k for k in SETTABLE_CONFIG_KEYS if k not in REQUIRED_FEEDBACK_CONFIG_KEYS]
             raise ValueError(f"'{key}' is required and cannot be unset; only {', '.join(optional)} can")
-    else:
+    elif key != CONFIG_KEY_INGESTION_SCHEMA:
         value = validate_config_value(key, value)
+    # ingestion_schema is validated below, under the row lock, with the adapter of the config it goes into: a wide_form
+    # schema may omit data.submissionDate, which only a conversation_rows schema requires
 
     if not db.pool:
         await db.connect()
@@ -1226,6 +1230,8 @@ async def set_feedback_config_value(
                 if active is None:
                     raise ValueError(f"no active {source} upload config for session_type {session_type!r}")
                 config = active["config"]
+                if not unset and key == CONFIG_KEY_INGESTION_SCHEMA:
+                    value = validate_ingestion_schema_config(value, config.get(CONFIG_KEY_ADAPTER))
                 new_config = {k: v for k, v in config.items() if not (unset and k == key)}
                 if not unset:
                     new_config[key] = value

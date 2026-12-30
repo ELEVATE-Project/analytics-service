@@ -5,6 +5,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from app.database.db import db
+from app.database.feedback_translation_operations import translation_guard_problem
 from app.database.feedback_extraction_operations import (
     ExtractionSetupError,
     LlmCallError,
@@ -108,6 +109,12 @@ def _attempt() -> int:
         return 1
 
 
+async def _translation_problem(pool, submission_id: str, tenant_code: str) -> Optional[str]:
+    """The reason extraction must not run yet (the persona lists feedback_translation and it is not finished), else None."""
+    async with pool.acquire() as conn:
+        return await translation_guard_problem(conn, submission_id, tenant_code)
+
+
 @activity.defn
 async def feedback_metadata_extraction_activity(params: Dict[str, Any]) -> Dict[str, Any]:
     """
@@ -130,6 +137,8 @@ async def feedback_metadata_extraction_activity(params: Dict[str, Any]) -> Dict[
     (`pii_masking`), then the extraction (`metadata_extraction`). Temporal shows a single activity, so the stage view
     is: heartbeat details while it runs, `stages` in the result when it completes, the failed stage in the error text
     and details, and the same list in the workflow step's entry of submissions.process_status.
+    A submission whose persona config lists the feedback_translation step is refused (non-retryable
+    TranslationNotFinishedError) while meta_data.translation.status is not 'success'.
     A conversation without a respondent answer makes no LLM call. Like the other steps this does not set the
     submission's terminal status; the workflow does that once every step has completed.
     """
@@ -138,6 +147,13 @@ async def feedback_metadata_extraction_activity(params: Dict[str, Any]) -> Dict[
     analysis_type = params.get("analysis_type")
     if analysis_type is not None and analysis_type != ANALYSIS_TYPE:
         raise ValueError(f"feedback_metadata_extraction_activity cannot run analysis_type {analysis_type!r}")
+    # A persona whose config lists the feedback_translation step is extracted only after its translation finished
+    # (meta_data.translation.status == 'success'); this guards a single-step retry. A persona without that step
+    # (Mitra, the other Google Forms configs) is not affected. Deterministic, so not retried.
+    translation_problem = await _translation_problem(db.pool, submission_id, tenant_code)
+    if translation_problem is not None:
+        logger.error("Feedback metadata extraction refused for submission %s: translation not finished", submission_id)
+        raise ApplicationError(translation_problem, type="TranslationNotFinishedError", non_retryable=True)
     overrides = {
         "llm_model": params.get("llm_model"),
         "max_tokens": params.get("max_tokens"),
@@ -187,9 +203,18 @@ async def feedback_metadata_reextraction_activity(params: Dict[str, Any]) -> Dic
 
     params: submission_id, tenant_code, dry_run (True: call the LLM, write nothing) and the optional overrides
     llm_model / max_tokens / llm_timeout_seconds. Returns the outcome_summary the reprocess aggregates, plus the stages.
+    A submission whose persona config lists feedback_translation is refused (non-retryable TranslationNotFinishedError)
+    until its translation succeeded, like the normal extraction.
     """
     submission_id = params["submission_id"]
     tenant_code = params["tenant_code"]
+    # The same guard as the normal extraction: a persona whose config lists feedback_translation is re-extracted only
+    # after its translation finished, else the good fields of an earlier run would be overwritten by fields read from
+    # the untranslated native text. Deterministic, so not retried.
+    translation_problem = await _translation_problem(db.pool, submission_id, tenant_code)
+    if translation_problem is not None:
+        logger.error("Feedback metadata re-extraction refused for submission %s: translation not finished", submission_id)
+        raise ApplicationError(translation_problem, type="TranslationNotFinishedError", non_retryable=True)
     overrides = {
         "llm_model": params.get("llm_model"),
         "max_tokens": params.get("max_tokens"),

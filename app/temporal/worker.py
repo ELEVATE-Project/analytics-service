@@ -32,6 +32,7 @@ from app.temporal.feedback_extraction_activity import (
     feedback_metadata_reextraction_activity,
     feedback_termination_backfill_activity,
 )
+from app.temporal.feedback_translation_activity import feedback_translation_activity
 logger = logging.getLogger("analytics_service.temporal.worker")
 
 async def start_worker():
@@ -93,6 +94,7 @@ async def start_worker():
         statement_category_activity,
         feedback_metadata_extraction_activity,
         feedback_metadata_reextraction_activity,
+        feedback_translation_activity,
         feedback_termination_backfill_activity,
         update_status_activity,
         fetch_pending_submissions_activity,

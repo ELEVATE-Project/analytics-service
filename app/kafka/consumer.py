@@ -139,7 +139,7 @@ class IngestionConsumer:
         return {
             "config_version_id": active["config_version_id"],
             "adapter": adapter,
-            "ingestion_schema": validate_ingestion_schema_config(config[CONFIG_KEY_INGESTION_SCHEMA]),
+            "ingestion_schema": validate_ingestion_schema_config(config[CONFIG_KEY_INGESTION_SCHEMA], adapter),
             "process_steps": validate_process_steps(config[CONFIG_KEY_PROCESS_STEPS]),
         }
 

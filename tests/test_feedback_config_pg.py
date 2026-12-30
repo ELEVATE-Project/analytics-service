@@ -40,7 +40,14 @@ pytestmark = pytest.mark.skipif(
     DSN is None or DSN == "", reason="FEEDBACK_TEST_DATABASE_URL not set (real Postgres required)")
 
 YOUTH = PERSONAS["Youth"]
-STEPS = load_seed_config("feedback_upload", "mitra", "Youth_Voice")["process_steps"]  # what the seed ships (the extraction step); `migrate` adds [] to an OLD config instead
+STEPS = load_seed_config("feedback_upload", "mitra", "Youth_Voice")["process_steps"]  # what the Mitra seed ships (the extraction step); `migrate` adds [] to an OLD config instead
+# CHANGED: a Google Forms config now ships the translation step before the extraction step (docs/feedback-translation-plan.md)
+GFORMS_STEPS = [{"name": "feedback_translation"}, {"name": "feedback_metadata_extraction"}]
+# CHANGED: a Google Forms (wide_form) config lists data.submissionDate as optional (a response may have no timestamp):
+# the default ingestion_schema with that one path moved from create.required to create.optional
+GFORMS_INGESTION_SCHEMA = json.loads(json.dumps(DEFAULT_INGESTION_SCHEMA))
+GFORMS_INGESTION_SCHEMA["create"]["required"].remove("data.submissionDate")
+GFORMS_INGESTION_SCHEMA["create"]["optional"].append("data.submissionDate")
 MIGRATED_STEPS = []   # what `migrate` adds to an OLD config that lacks the key (no extraction until someone turns it on)
 EXTRACTION = [{"name": "feedback_metadata_extraction", "max_tokens": 1024}]  # differs from the seeded steps
 SEEDED_CONFIGS = SEED_UPLOAD_CONFIG_COUNT   # the upload configs of the seed (one per persona and source)
@@ -125,8 +132,10 @@ def test_seeds_write_the_three_settings_for_every_persona_and_source():
         for row in rows:
             config = json.loads(row["config"])
             assert config["max_csv_upload_bytes"] == DEFAULT_MAX_CSV_UPLOAD_BYTES == 104857600
-            assert config["process_steps"] == STEPS
-            assert config["ingestion_schema"] == DEFAULT_INGESTION_SCHEMA
+            # CHANGED: the steps and the ingestion schema of a Google Forms config differ from the Mitra ones
+            is_gforms = row["config_source"] == "google_forms"
+            assert config["process_steps"] == (GFORMS_STEPS if is_gforms else STEPS)
+            assert config["ingestion_schema"] == (GFORMS_INGESTION_SCHEMA if is_gforms else DEFAULT_INGESTION_SCHEMA)
             assert "expect_stages" not in config
         listing = await list_feedback_config()
         assert len(listing["configs"]) == SEEDED_CONFIGS and all(c["problems"] == {} for c in listing["configs"])
@@ -150,7 +159,7 @@ def test_process_steps_of_a_stored_submission_come_from_its_persona_config():
         mitra_id = await _store(conn)
         forms_id = await _store(conn, "google_forms")
         assert await get_feedback_process_steps(conn, mitra_id, "mitra") == STEPS
-        assert await get_feedback_process_steps(conn, forms_id, "mitra") == STEPS
+        assert await get_feedback_process_steps(conn, forms_id, "mitra") == GFORMS_STEPS  # CHANGED: translation + extraction
         assert await get_process_steps(conn, "feedback", mitra_id, "mitra") == STEPS
     _run(body)
 
@@ -162,7 +171,7 @@ def test_a_new_config_version_changes_the_steps_and_each_source_is_separate():
         custom = [{"name": "feedback_metadata_extraction", "llm_model": "m", "max_tokens": 512}]
         await set_feedback_config_value("Youth_Voice", "mitra", "process_steps", custom)
         assert await get_feedback_process_steps(conn, mitra_id, "mitra") == custom
-        assert await get_feedback_process_steps(conn, forms_id, "mitra") == STEPS  # the Google Forms config is its own
+        assert await get_feedback_process_steps(conn, forms_id, "mitra") == GFORMS_STEPS  # the Google Forms config is its own (CHANGED: translation + extraction)
         await set_feedback_config_value("Youth_Voice", "mitra", "process_steps", [])
         assert await get_feedback_process_steps(conn, mitra_id, "mitra") == []     # empty: success at ingestion
     _run(body)
@@ -224,7 +233,7 @@ def test_active_config_lookup_can_be_narrowed_by_tenant_and_session_type():
         assert await get_active_feedback_config(YOUTH["program_id"], "mitra", tenant_code="other") is None
         assert await get_active_feedback_config(YOUTH["program_id"], "mitra", session_type="Parent_Voice") is None
         assert (await get_active_feedback_config(YOUTH["program_id"], "google_forms",
-                                                 session_type="Youth_Voice"))["config"]["process_steps"] == STEPS
+                                                 session_type="Youth_Voice"))["config"]["process_steps"] == GFORMS_STEPS  # CHANGED
     _run(body)
 
 
@@ -299,8 +308,9 @@ def test_migrate_never_overwrites_an_existing_key_and_reports_an_invalid_one():
 def test_migrate_skips_a_config_without_an_active_version():
     async def body(conn):
         await _strip_keys(conn, "process_steps")
+        # CHANGED: Educator_Voice now has a Mitra AND a Google Forms upload config: name the one to deactivate
         await conn.execute("UPDATE config_version SET is_active = FALSE WHERE config_id = "
-                           "(SELECT id FROM config WHERE session_type = 'Educator_Voice')")
+                           "(SELECT id FROM config WHERE session_type = 'Educator_Voice' AND config_source = 'mitra')")
         result = await migrate_feedback_config()
         assert result["configs"] == SEEDED_CONFIGS - 1 and result["migrated"] == SEEDED_CONFIGS - 1
     _run(body)
@@ -374,6 +384,22 @@ def test_set_dry_run_validates_and_rolls_back():
     _run(body)
 
 
+def test_set_checks_the_ingestion_schema_with_the_adapter_of_the_config_it_goes_into():
+    # a wide_form (Google Forms) schema may leave data.submissionDate optional; a conversation_rows (Mitra) one may not
+    async def body(conn):
+        schema = json.loads(json.dumps(GFORMS_INGESTION_SCHEMA))
+        schema["create"]["optional"].append("data.extra")
+        done = await set_feedback_config_value("Youth_Voice", "google_forms", "ingestion_schema", schema)
+        assert done["changed"] is True
+        stored = (await _versions(conn, "Youth_Voice", "google_forms"))[-1]["config"]["ingestion_schema"]
+        assert "data.submissionDate" in stored["create"]["optional"] and "data.extra" in stored["create"]["optional"]
+        before = await conn.fetchval("SELECT count(*) FROM config_version")
+        with pytest.raises(ValueError, match="must include"):
+            await set_feedback_config_value("Youth_Voice", "mitra", "ingestion_schema", schema)
+        assert await conn.fetchval("SELECT count(*) FROM config_version") == before          # nothing was written
+    _run(body)
+
+
 @pytest.mark.parametrize("key,value,needle", [
     ("max_csv_upload_bytes", "100", "positive integer"),
     ("max_csv_upload_bytes", 0, "positive integer"),
@@ -403,8 +429,9 @@ def test_set_rejects_unknown_targets_and_unsetting_a_required_key():
             await set_feedback_config_value("Youth_Voice", "  ", "max_csv_upload_bytes", 5)
         with pytest.raises(ValueError, match="required and cannot be unset"):
             await set_feedback_config_value("Youth_Voice", "mitra", "process_steps", None, unset=True)
-        with pytest.raises(ValueError, match="no google_forms upload config for session_type 'Educator_Voice'"):
-            await set_feedback_config_value("Educator_Voice", "google_forms", "max_csv_upload_bytes", 5)
+        # CHANGED: every persona of the seed (Educator included) has a Google Forms config now: the unknown target is a persona nobody has
+        with pytest.raises(ValueError, match="no google_forms upload config for session_type 'Nobody_Voice'"):
+            await set_feedback_config_value("Nobody_Voice", "google_forms", "max_csv_upload_bytes", 5)
         assert await conn.fetchval("SELECT count(*) FROM config_version") == SEEDED_CONFIGS
     _run(body)
 

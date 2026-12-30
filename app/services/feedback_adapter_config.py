@@ -20,6 +20,8 @@ An upload config says which adapter reads its CSV (`adapter`) and how that adapt
 
     wide_form (one row per respondent):
       "default_completion": "COMPLETED"                     OPTIONAL (default COMPLETED); a form response is final.
+      "translation":       {...}                            OPTIONAL; the settings of the feedback_translation step
+                         (validated by app.services.translation.config; see feedback_config_validation).
 
 A key that belongs to the OTHER adapter (for example `column_map` in a wide_form config, or `forms` in a
 conversation_rows config) is rejected: copying a config across adapters must fail loudly, not be silently ignored.
@@ -61,6 +63,7 @@ CONFIG_KEY_COLUMN_MAP = "column_map"
 CONFIG_KEY_COMPLETION_MAP = "completion_map"
 CONFIG_KEY_LEGACY_COMPLETION_VALUES = "completion_values"
 CONFIG_KEY_DEFAULT_COMPLETION = "default_completion"
+CONFIG_KEY_TRANSLATION = "translation"   # wide_form only: the TaaS translation block (docs/feedback-translation-plan.md)
 
 # Keys that only one adapter reads. A config of the other adapter must not carry them.
 CONVERSATION_ROWS_ONLY_KEYS: Tuple[str, ...] = (
@@ -69,6 +72,7 @@ CONVERSATION_ROWS_ONLY_KEYS: Tuple[str, ...] = (
 )
 WIDE_FORM_ONLY_KEYS: Tuple[str, ...] = (
     "timestamp_column", "forms", CONFIG_KEY_DEFAULT_COMPLETION, "ignored_columns", "ignored_column_patterns",
+    CONFIG_KEY_TRANSLATION,
 )
 
 _SOURCE_LABEL = re.compile(SOURCE_LABEL_RE)

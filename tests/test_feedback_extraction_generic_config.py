@@ -326,7 +326,7 @@ def test_no_llm_log_row_is_written_when_no_call_was_made(monkeypatch):
     logged = []
 
     async def fake_inputs(conn, submission_id, tenant_code):
-        return {"session_type": "Parent_Voice", "questionnaire_version": "V1",
+        return {"session_type": "Parent_Voice", "source": "mitra", "questionnaire_version": "V1",
                 "rows": [_row(1, "Q", answer=False), _row(2, "Mysuru")], "fingerprint": "f", "loaded_at": None,
                 "config_row": {"id": "cv", "config": config}, "closing_keys": []}
 
@@ -355,7 +355,7 @@ def test_a_failed_call_is_logged_once_as_before(monkeypatch):
     logged = []
 
     async def fake_inputs(conn, submission_id, tenant_code):
-        return {"session_type": "Parent_Voice", "questionnaire_version": "V1",
+        return {"session_type": "Parent_Voice", "source": "mitra", "questionnaire_version": "V1",
                 "rows": [_row(1, "Q", answer=False), _row(2, "Mysuru")], "fingerprint": "f", "loaded_at": None,
                 "config_row": {"id": "cv", "config": config}, "closing_keys": []}
 
@@ -412,7 +412,7 @@ def test_the_workflow_derives_the_extraction_timeout_instead_of_a_fixed_five_min
 
 def _patch_inputs(monkeypatch, config):
     async def fake_inputs(conn, submission_id, tenant_code):
-        return {"session_type": "Parent_Voice", "questionnaire_version": "V1", "rows": [_row(1, "x")],
+        return {"session_type": "Parent_Voice", "source": "mitra", "questionnaire_version": "V1", "rows": [_row(1, "x")],
                 "fingerprint": "f", "loaded_at": None, "config_row": {"id": "cv", "config": config}, "closing_keys": []}
 
     async def fake_prompt(conn, config):
@@ -488,7 +488,7 @@ def test_a_failure_while_saving_still_carries_the_usage_of_the_calls_that_were_b
     config = _config()
 
     async def fake_inputs(conn, submission_id, tenant_code):
-        return {"session_type": "Parent_Voice", "questionnaire_version": "V1",
+        return {"session_type": "Parent_Voice", "source": "mitra", "questionnaire_version": "V1",
                 "rows": [_row(1, "Q", answer=False), _row(2, "Mysuru")], "fingerprint": "f", "identity": None,
                 "loaded_at": None, "config_row": {"id": "cv", "config": config}, "closing_keys": []}
 

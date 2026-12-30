@@ -32,7 +32,7 @@ pytestmark = pytest.mark.skipif(
 YOUTH = PERSONAS["Youth"]
 PARENT = PERSONAS["Parent"]
 EDUCATOR = PERSONAS["Educator"]
-# personas with a Google Form (the Educator has none)
+# personas with a Google Form (CHANGED: all four since the Educator got a Google Forms config)
 GFORMS_PERSONA_NAMES = [name for name, p in PERSONAS.items() if p["gforms_config_id"] is not None]
 
 
@@ -127,10 +127,10 @@ async def _add_config(conn, source, session_type, program_id=YOUTH["program_id"]
         "VALUES ($1, $2, 'feedback_upload', $3::uuid, 'mitra', $4, $5)", source, name, program_id, session_type, bot_id)
 
 
-# 4 personas (Youth, Parent, General Public, Educator): 4 Mitra configs + 3 Google Forms configs (no Educator form)
+# 4 personas (Youth, Parent, General Public, Educator): 4 Mitra configs + 4 Google Forms configs (the Educator has one too)
 # + 4 extraction configs, each with its version 1 (seed_config.sql), Parent's v2, the 4 category-update extraction versions,
 # the state list and the district list, and the 4 extraction versions that use them
-SEED_COUNTS = {"leader_category": 4, "programs": 4, "config": 13, "config_version": 26}
+SEED_COUNTS = {"leader_category": 4, "programs": 4, "config": 14, "config_version": 27}
 
 
 def test_schema_applies_twice_and_seed_counts():
@@ -173,12 +173,11 @@ def test_seeded_rows_match_the_contract():
                 1, True, "seed", "Initial format")
             assert json.loads(ver["config"]) == mitra_config_v1(persona)
 
-            if p["gforms_config_id"] is None:
-                assert persona == "Educator"  # no Google Form: no Google Forms config row at all
-                assert await conn.fetchval(
-                    "SELECT count(*) FROM config WHERE program_id = $1::uuid AND config_source = 'google_forms'",
-                    p["program_id"]) == 0
-                continue
+            # CHANGED: every persona has a Google Forms config now (the Educator's was the one missing)
+            assert p["gforms_config_id"] is not None, persona
+            assert await conn.fetchval(
+                "SELECT count(*) FROM config WHERE program_id = $1::uuid AND config_source = 'google_forms'",
+                p["program_id"]) == 1
             gf = await conn.fetchrow(
                 "SELECT config_source, config_type, program_id::text AS program_id, leader_id, session_type, bot_id, "
                 "bot_name, tenant_code, name FROM config WHERE id = $1::uuid", p["gforms_config_id"])
@@ -356,11 +355,17 @@ def test_duplicate_config_rejected_by_source_type_program_and_session_type():
 
 def test_same_program_with_another_source_or_session_type_is_allowed():
     async def body(conn):
-        # Educator has no Google Forms config yet: adding one for the same program (another source) is fine
+        # CHANGED: the Educator now has a seeded Mitra and a seeded Google Forms upload config: a second Google Forms
+        # config for the same program, source and session type is refused, another source for it is fine
         assert await conn.fetchval(
             "SELECT count(*) FROM config WHERE program_id = $1::uuid AND config_type = 'feedback_upload'",
-            EDUCATOR["program_id"]) == 1
-        await _add_config(conn, "google_forms", "Educator_Voice", EDUCATOR["program_id"], name="educator form")
+            EDUCATOR["program_id"]) == 2
+        await _expect_violation(
+            conn, asyncpg.UniqueViolationError,
+            "INSERT INTO config (config_source, name, config_type, program_id, tenant_code, session_type) "
+            "VALUES ('google_forms', 'educator form 2', 'feedback_upload', $1::uuid, 'mitra', 'Educator_Voice')",
+            EDUCATOR["program_id"])
+        await _add_config(conn, "other_source", "Educator_Voice", EDUCATOR["program_id"], name="educator other")
         # another config_type for the same program / source / session_type
         await conn.execute(
             "INSERT INTO config (config_source, name, config_type, program_id, tenant_code, session_type) "
@@ -450,12 +455,11 @@ def test_get_active_feedback_config_finds_each_persona_by_program_and_source():
                     await feedback_ops.get_active_feedback_config(p["program_id"])
 
                 gforms = await feedback_ops.get_active_feedback_config(p["program_id"], "google_forms")
-                if persona in GFORMS_PERSONA_NAMES:
-                    assert gforms["config_id"] == p["gforms_config_id"]
-                    assert gforms["session_type"] == p["session_type"]
-                    assert gforms["config"] == gforms_config_v1(persona)
-                else:
-                    assert persona == "Educator" and gforms is None
+                # CHANGED: the Educator has a Google Forms config too, so no persona is without one
+                assert persona in GFORMS_PERSONA_NAMES
+                assert gforms["config_id"] == p["gforms_config_id"]
+                assert gforms["session_type"] == p["session_type"]
+                assert gforms["config"] == gforms_config_v1(persona)
             # Mitra and Google Forms of one program are told apart by source only; ids come back as str
             youth_mitra = await feedback_ops.get_active_feedback_config(YOUTH["program_id"], "mitra")
             youth_gforms = await feedback_ops.get_active_feedback_config(YOUTH["program_id"], "google_forms")

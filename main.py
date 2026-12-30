@@ -13,12 +13,10 @@ from app.api.exceptions import register_exception_handlers
 from app.database.db import db
 from app.kafka.consumer import IngestionConsumer
 from app.logging_config import configure_logging
+from app.services.health import health_response
 from app.temporal.worker import start_worker
 
 logger = logging.getLogger("analytics_service.main")
-
-consumer_running = False
-worker_running = False
 
 
 async def _periodic_reclaim_loop(interval_seconds: int = 300):
@@ -77,12 +75,10 @@ def run_web():
     app.include_router(api_router)
 
     @app.get("/health")
-    def health_check():
-        return {
-            "status": "healthy",
-            "consumer_running": consumer_running,
-            "worker_running": worker_running,
-        }
+    async def health_check():
+        # Postgres, Kafka, Temporal, TaaS, the LLM and storage settings, and the consumer and worker as Kafka and
+        # Temporal see them (not as this process was started); see app/services/health.py
+        return await health_response()
 
     logger.info("Starting FastAPI web server...")
     uvicorn.run(app, host="0.0.0.0", port=8000, log_config=None)
@@ -115,43 +111,29 @@ def main():
 
     configure_logging(args.mode)
 
-    global consumer_running, worker_running
-
     if args.mode == "web":
         run_web()
     elif args.mode == "consumer":
-        consumer_running = True
         try:
             asyncio.run(run_consumer())
         except KeyboardInterrupt:
             logger.info("Kafka consumer stopped.")
-        finally:
-            consumer_running = False
     elif args.mode == "worker":
-        worker_running = True
         try:
             asyncio.run(run_worker())
         except KeyboardInterrupt:
             logger.info("Temporal worker stopped.")
-        finally:
-            worker_running = False
     elif args.mode == "all":
         web_thread = threading.Thread(target=run_web, daemon=True)
         web_thread.start()
 
         async def run_all_services():
-            global consumer_running, worker_running
-            consumer_running = True
-            worker_running = True
             await asyncio.gather(run_consumer(), run_worker())
 
         try:
             asyncio.run(run_all_services())
         except KeyboardInterrupt:
             logger.info("Shutdown signal received, stopping all services.")
-        finally:
-            consumer_running = False
-            worker_running = False
 
 
 if __name__ == "__main__":

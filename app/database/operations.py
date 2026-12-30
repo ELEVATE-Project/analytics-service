@@ -1924,7 +1924,8 @@ async def fetch_retryable_submissions(
     """
     Fetches retryable submissions (status = 'failed', or stuck status = 'processing'
     older than stuck_processing_min_age_minutes) using keyset pagination.
-    Only submissions with fewer than max_retry_attempts recorded retries are returned.
+    Only submissions with fewer than max_retry_attempts recorded retries are returned, and never a feedback submission
+    whose translation is 'translation_failed' (it needs a manual retry, see the Google Forms translation step).
     """
     if limit is None:
         raise ValueError("limit must be provided by the caller; do not rely on a hardcoded default.")
@@ -1952,6 +1953,13 @@ async def fetch_retryable_submissions(
               OR (updated_at, submission_id) > ($4, $5)
           )
           AND (process_status->>'retry_attempt' IS NULL OR (process_status->>'retry_attempt')::int < $6)
+          -- A Google Forms submission whose translation used up its max_attempts (meta_data.translation.status =
+          -- 'translation_failed') needs a manual retry (POST /v1/retry-step); the sweep must not loop on it.
+          AND NOT EXISTS (
+              SELECT 1 FROM feedback_submissions fs
+              WHERE fs.submission_id = submissions.submission_id AND fs.tenant_code = submissions.tenant_code
+                AND fs.meta_data->'translation'->>'status' = 'translation_failed'
+          )
         ORDER BY updated_at ASC, submission_id ASC
         LIMIT $2
         """,
@@ -2002,21 +2010,34 @@ async def claim_submission_for_retry(
     process_status->>'retry_attempt' and touching updated_at.
     Guarded to only claim submissions with status in ('failed', 'processing')
     and retry_attempt < 5.
+    EXCEPTION: a Google Forms submission whose translation used up its own budget (meta_data.translation.status =
+    'translation_failed') is only ever re-run by an operator (the sweep skips it), and that run starts a fresh translation
+    budget (see merge_translation_meta). It gets a fresh global budget too: the cap does not apply and the counter restarts
+    at 1, so a manual retry is never refused for attempts the translation budget did not spend.
     Returns dict with 'retry_attempt' and updated 'process_status', or None if rejected.
     """
     row = await conn.fetchrow(
         """
+        WITH translation AS (
+            SELECT EXISTS (
+                SELECT 1 FROM feedback_submissions fs
+                WHERE fs.submission_id = $1 AND fs.tenant_code = $2
+                  AND fs.meta_data->'translation'->>'status' = 'translation_failed'
+            ) AS exhausted
+        )
         UPDATE submissions
         SET updated_at = now(),
             process_status = jsonb_set(
                 COALESCE(process_status, '{}'::jsonb),
                 '{retry_attempt}',
-                to_jsonb(COALESCE((process_status->>'retry_attempt')::int, 0) + 1)
+                to_jsonb(CASE WHEN translation.exhausted THEN 1
+                              ELSE COALESCE((process_status->>'retry_attempt')::int, 0) + 1 END)
             )
+        FROM translation
         WHERE submission_id = $1
           AND tenant_code = $2
           AND status IN ('failed', 'processing')
-          AND COALESCE((process_status->>'retry_attempt')::int, 0) < 5
+          AND (translation.exhausted OR COALESCE((process_status->>'retry_attempt')::int, 0) < 5)
         RETURNING (process_status->>'retry_attempt')::int AS retry_attempt, process_status;
         """,
         submission_id,

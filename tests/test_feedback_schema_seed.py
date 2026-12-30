@@ -19,34 +19,34 @@ EXPECTED_SESSION_TYPES = {
     "Youth": "Youth_Voice", "Parent": "Parent_Voice",
     "General Public": "General_Public_Voice", "Educator": "Educator_Voice",
 }
-GFORMS_PERSONAS_EXPECTED = ["Youth", "Parent", "General Public"]
+GFORMS_PERSONAS_EXPECTED = ["Youth", "Parent", "General Public", "Educator"]   # CHANGED: Educator has a Google Forms config
 BASELINE = [{"key": "V1", "effective_from": None}]
 
 
-def test_personas_are_the_four_leader_categories():
+def test_personas_are_the_four_leader_categories():             # CHANGED: Educator has a Google Forms config
     assert list(PERSONAS) == EXPECTED_PERSONAS
     assert {name: p["session_type"] for name, p in PERSONAS.items()} == EXPECTED_SESSION_TYPES
     assert [name for name, p in PERSONAS.items() if p["gforms_config_id"] is not None] == GFORMS_PERSONAS_EXPECTED
-    assert PERSONAS["Educator"]["gforms_config_id"] is None
+    assert PERSONAS["Educator"]["gforms_config_id"] is not None
 
 
-def test_educator_has_a_mitra_config_and_no_google_forms_config():
-    assert PERSONAS["Educator"]["config_id"] is not None and PERSONAS["Educator"]["gforms_config_id"] is None
+def test_educator_has_a_mitra_config_and_a_google_forms_config():    # CHANGED: it had no Google Forms config
+    assert PERSONAS["Educator"]["config_id"] is not None and PERSONAS["Educator"]["gforms_config_id"] is not None
     assert load_seed_config("feedback_upload", "mitra", "Educator_Voice")["session_type"] == "Educator_Voice"
-    with pytest.raises(KeyError):
-        load_seed_config("feedback_upload", "google_forms", "Educator_Voice")
+    assert load_seed_config("feedback_upload", "google_forms", "Educator_Voice")["session_type"] == "Educator_Voice"
 
 
-def test_educator_ids_are_fixed():
+def test_educator_ids_are_fixed():                              # CHANGED: the Google Forms config id is pinned too
     # a pin: these ids are already in the databases seeded before seed_config.sql existed
     educator = PERSONAS["Educator"]
     assert educator["leader_category_id"] == "117e0bb9-c0de-414a-a7f0-5ee62e48477e"
     assert educator["program_id"] == "b09ca040-f2cb-4c31-b0a8-07ce0acb69a2"
     assert educator["config_id"] == "4bc09524-71e3-4f0e-95b9-9d936e6e8697"
+    assert educator["gforms_config_id"] == "89045df6-eaf9-44f5-8c6a-6500c393a7cf"
     assert educator["session_type"] == "Educator_Voice"
     ids = [v for p in PERSONAS.values() for k, v in p.items()
            if k in ("leader_category_id", "program_id", "config_id", "gforms_config_id") and v is not None]
-    assert len(ids) == len(set(ids)) == 15  # every fixed id is distinct (4*3 + 3 Google Forms)
+    assert len(ids) == len(set(ids)) == 16  # every fixed id is distinct (4*3 + 4 Google Forms)
 
 
 def test_seeded_mitra_configs_carry_versions_opening_row_and_session_type():
@@ -78,18 +78,39 @@ def test_seeded_questionnaire_versions_are_independent_copies():
     assert mitra_config_v1("Youth")["questionnaire_versions"] == BASELINE
 
 
-def test_seeded_gforms_configs_carry_session_type_and_form_versions():
+def test_seeded_gforms_configs_carry_session_type_and_form_versions():    # CHANGED: V1 launch forms and V2 forms
     for persona in GFORMS_PERSONAS_EXPECTED:
         cfg = gforms_config_v1(persona)
         assert cfg["session_type"] == PERSONAS[persona]["session_type"]
         assert cfg["forms"], persona
-        for form in cfg["forms"].values():
-            assert form["questionnaire_version"] == "V1"
+        for form_key, form in cfg["forms"].items():
+            assert form["questionnaire_version"] == ("V2" if form_key.endswith("_v2") else "V1"), form_key
+        # every persona has a V2 form (the persona-wise consolidated sheets)
+        assert any(form["questionnaire_version"] == "V2" for form in cfg["forms"].values()), persona
 
 
-def test_gforms_config_for_educator_is_not_available():
+def test_gforms_config_for_educator_is_available_and_has_no_v1_form():    # CHANGED: it was "not available"
+    assert list(gforms_config_v1("Educator")["forms"]) == ["educator_v2"]
     with pytest.raises(KeyError):
-        gforms_config_v1("Educator")
+        gforms_config_v1("Nobody")
+
+
+def test_seeded_gforms_configs_list_translation_before_extraction_and_keep_the_timestamp_optional_in_the_schema():
+    # WAITS for the step engineer's relaxation of data.submissionDate in feedback_config_validation (the config is valid
+    # only then); the seed side is checked here
+    for persona in GFORMS_PERSONAS_EXPECTED:
+        cfg = gforms_config_v1(persona)
+        assert [s["name"] for s in cfg["process_steps"]] == ["feedback_translation", "feedback_metadata_extraction"]
+        assert "translation" in cfg
+        create = cfg["ingestion_schema"]["create"]
+        assert "data.submissionDate" not in create["required"]
+        assert "data.submissionDate" in create["optional"]
+    # the Mitra configs are untouched: they still require it and carry no translation block or step
+    for persona in PERSONAS:
+        mitra = mitra_config_v1(persona)
+        assert "data.submissionDate" in mitra["ingestion_schema"]["create"]["required"]
+        assert "translation" not in mitra
+        assert [s["name"] for s in mitra["process_steps"]] == ["feedback_metadata_extraction"]
 
 
 # schema.sql text checks
