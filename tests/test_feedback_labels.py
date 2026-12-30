@@ -282,7 +282,7 @@ def test_an_income_answer_must_say_month_and_nothing_else_to_be_a_form_option(ra
 
 @pytest.mark.parametrize("raw", [
     "Between -25000 and -66000 per month", "-₹25,000 – ₹66,000 per month", "Between ₹25,000 and -₹66,000 per month",
-    "Between \u221225,000 and \u221266,000 per month", "+25,000 to +66,000 per month", "per month: -25,000 to 66,000",
+    "Between \u221225,000 and \u221266,000 per month", "-25,000 INR to -66,000 INR per month", "between INR -25,000 and INR -66,000 per month", "+25,000 to +66,000 per month", "per month: -25,000 to 66,000",
 ])
 def test_an_income_with_a_unary_minus_is_not_a_form_option(raw):
     assert _income("google_forms", raw).value == "Unclear"
@@ -291,6 +291,8 @@ def test_an_income_with_a_unary_minus_is_not_a_form_option(raw):
 @pytest.mark.parametrize("raw", [
     "25,000 -66,000 per month", "₹25,000-₹66,000 per month", "Rs.25,000 - Rs.66,000 per month", "Rs.25,000 -66,000 per month",
     "Between ₹25,000 – ₹66,000 per month", "25000-66000 per month",
+    "25,000 INR - 66,000 INR per month", "25,000 INR-66,000 INR per month", "25,000 Rs - 66,000 Rs per month",
+    "25,000 ₹ - 66,000 ₹ per month", "25,000 rupees - 66,000 rupees per month", "25,000INR - 66,000INR per month",
 ])
 def test_the_dash_of_an_income_range_and_a_currency_prefix_still_match_the_option(raw):
     assert _income("google_forms", raw).value == INCOME_LOW
