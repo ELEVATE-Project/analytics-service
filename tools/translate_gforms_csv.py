@@ -242,7 +242,11 @@ class Bhashini:
                 time.sleep(self._pause)
                 self.calls += 1
                 with urllib.request.urlopen(req, timeout=self._timeout) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
+                    raw_body = resp.read()
+                try:
+                    return json.loads(raw_body.decode("utf-8"))
+                except ValueError:            # not UTF-8 or not JSON (an HTML error page with HTTP 200)
+                    last = "the response is not valid JSON"
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", "replace")[:300]
                 last = f"HTTP {exc.code}: {detail}"
@@ -259,12 +263,17 @@ class Bhashini:
             out = resp["pipelineResponse"][0]["output"]
         except (KeyError, IndexError, TypeError):
             raise BhashiniError(f"unexpected response shape: {json.dumps(resp)[:300]}")
+        if not isinstance(out, list):
+            raise BhashiniError(f"unexpected response shape: output is not a list: {json.dumps(resp)[:300]}")
         results = []
         for item in out:
+            if not isinstance(item, dict):
+                raise BhashiniError(f"output item is not an object: {json.dumps(item)[:200]}")
             target = item.get("target")
             if isinstance(target, list):
                 target = target[0] if target else None
-            if not isinstance(target, str):
+            if not isinstance(target, str) or target.strip() == "":
+                # an empty text is no translation: it must not be cached as one
                 raise BhashiniError(f"output item without a text target: {json.dumps(item)[:200]}")
             results.append(target)
         if len(results) != expected:
@@ -584,6 +593,7 @@ def mode_run(files: List[Path], client: Bhashini, cache: Cache, args: argparse.N
     resolve_jobs(client, cache, header_jobs, args.batch, errors)
     resolved_by_file: Dict[Path, Dict[int, str]] = {}
     header_notes: Dict[Path, Dict[int, str]] = {}
+    header_errors: Dict[Tuple[Path, int], str] = {}        # (file, column) -> why the native header could not be translated
     for p in plans:
         translated: Dict[int, str] = {}
         for c in p.native_header:
@@ -592,14 +602,20 @@ def mode_run(files: List[Path], client: Bhashini, cache: Cache, args: argparse.N
                 translated[c] = eng
             else:
                 src = native_source(scripts_in(p.header[c]).most_common(1)[0][0], p.file_lang)
-                t = cache.get(Cache.key("translate", src, "en", p.header[c].strip()))
+                header_key = Cache.key("translate", src, "en", p.header[c].strip())
+                t = cache.get(header_key)
+                if t is None:
+                    header_errors[(p.path, c)] = errors.get(header_key, "not resolved")
                 translated[c] = t if t is not None else p.header[c]
         targets = find_target_headers(p.path)
         resolved = {c: p.header[c] for c in range(len(p.header)) if c not in p.native_header}
         notes: Dict[int, str] = {}
         matched = align_headers(translated, targets) if targets and translated else {}
         for c in p.native_header:
-            if c in matched:
+            if (p.path, c) in header_errors:
+                resolved[c] = translated[c]          # the native header stays; the audit says so and the run counts it as failed
+                notes[c] = "error: header translation failed (" + header_errors[(p.path, c)] + "); native header kept"
+            elif c in matched:
                 resolved[c] = matched[c][0]
                 notes[c] = f"aligned to English-launch header (similarity {matched[c][1]:.2f})"
             else:
@@ -624,6 +640,7 @@ def mode_run(files: List[Path], client: Bhashini, cache: Cache, args: argparse.N
             print(f"SKIP {p.path.name}: {out.name} already exists (use --force to replace)")
             continue
         resolved = resolved_by_file[p.path]
+        failed += sum(1 for note in header_notes[p.path].values() if note.startswith("error:"))
         new_header = [resolved.get(c, h) for c, h in enumerate(p.header)]
         audit: List[List[Any]] = []
         for c, note in header_notes[p.path].items():
@@ -678,7 +695,7 @@ def mode_run(files: List[Path], client: Bhashini, cache: Cache, args: argparse.N
             w.writerow(["sheet_row", "col_index", "column", "kind", "method", "original", "english", "status"])
             w.writerows(audit)
         print(f"wrote {out.name} ({len(p.rows)} rows, {len(p.actions)} cells translated)")
-    print(f"\n{client.calls} API call(s); {failed} cell(s) left as the original")
+    print(f"\n{client.calls} API call(s); {failed} cell(s) or header(s) left as the original")
     return 1 if failed else 0
 
 

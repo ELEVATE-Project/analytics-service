@@ -573,8 +573,8 @@ CREATE TABLE feedbacks (
     is_follow_up       BOOLEAN NOT NULL DEFAULT FALSE, -- bot probe / follow-up question
     question_key       TEXT, -- canonical question id (Mitra stage), shared across sources
     parent_id          UUID REFERENCES feedbacks(id) ON DELETE CASCADE, -- answer row (the respondent speaks) -> its question row (the bot or the form speaks); NULL for question rows and the closing message
-    message            TEXT NOT NULL, -- question row: what the bot or the form said (a form: the config's English question text); answer row: what the respondent typed or selected, exactly as given, never changed
-    translated_message TEXT, -- English text of the message when it is not English, else NULL. Mitra: the CSV translation, bot and respondent rows; Google Forms: answer rows only (feedback_translation step, through TaaS), question rows stay NULL. Written once, never overwritten
+    message            TEXT NOT NULL, -- question row: what the bot or the form said (Google Forms: the config's English question text for an English column header; for a native-script header, that header as exported); answer row: what the respondent typed or selected, exactly as given, never changed
+    translated_message TEXT, -- English text of the message when it is not English, else NULL. Mitra: the CSV translation, bot and respondent rows; Google Forms: answer rows (feedback_translation step, through TaaS), and the question row of a native-script column header, which holds the config's English question text (set at ingestion, never sent to TaaS); the question rows of English headers stay NULL. Written once, never overwritten
     language           TEXT,
     message_at         TIMESTAMPTZ, -- when it was said (from the CSV)
     created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),

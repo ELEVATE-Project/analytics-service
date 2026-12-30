@@ -142,7 +142,14 @@ def check_environment(name: str, key_file: Path, bucket: str, region: str, prefi
 
     if read_key is not None:
         try:
-            size = len(s3.get_object(Bucket=bucket, Key=read_key)["Body"].read())
+            # in 1 MiB chunks and the body is closed: an existing object can be large, and only its size is wanted
+            body = s3.get_object(Bucket=bucket, Key=read_key)["Body"]
+            size = 0
+            try:
+                for chunk in iter(lambda: body.read(1024 * 1024), b""):
+                    size += len(chunk)
+            finally:
+                body.close()
             results["read existing"] = (True, f"read {size} bytes of s3://{bucket}/{read_key}")
         except Exception as exc:  # noqa: BLE001
             results["read existing"] = (False, describe(exc))
