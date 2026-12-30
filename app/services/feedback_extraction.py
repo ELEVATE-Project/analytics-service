@@ -1698,6 +1698,9 @@ def _map_field(spec: FieldSpec, entry: Mapping[str, Any], config: Optional[Extra
 
 
 _AMOUNT_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+# A sign that does NOT follow an amount (start of the text, after a word or a symbol): "-25000" or "between -25,000 and -66,000".
+# A dash after an amount is the dash of a range ("25,000 -66,000"), and a currency prefix ("Rs.25,000", "₹25,000") carries no sign.
+_UNARY_SIGN_RE = re.compile(r"(?:^|[^\d\s])\s*[-\u2212+]\s?[^\d\s]{0,3}\d")      # the sign may sit before a currency mark: -₹25,000
 # The two income options of the form are per MONTH. The answer must say month in a language of the form (the words of the
 # form's own options: per month, प्रति माह, ತಿಂಗಳಿಗೆ, ਮਹੀਨਾ, મહિને, ମାସକୁ, నెలకు, প্ৰতিমাহে, दरमहा, மாதம்) and must not name another period.
 _MONTH_RE = re.compile(r"\b(?:month|monthly)\b|माह|महीन|मासिक|दरमहा|ತಿಂಗಳ|ਮਹੀਨ|મહિન|ମାସ|నెల|মাহ|মাস|மாத", re.IGNORECASE)
@@ -1723,6 +1726,8 @@ def _correct_gforms_option(spec: FieldSpec, result: FieldResult, config: Optiona
         return result
     if _MONTH_RE.search(raw) is None or _OTHER_PERIOD_RE.search(raw) is not None:
         return result
+    if _UNARY_SIGN_RE.search(raw) is not None:
+        return result                  # a negative amount is not an income of the option
     numbers = {float(n.replace(",", "").rstrip(".")) for n in _AMOUNT_RE.findall(raw) if n.replace(",", "") != ""}
     label = options.get((min(numbers), max(numbers))) if len(numbers) == 2 else None
     if label is None:

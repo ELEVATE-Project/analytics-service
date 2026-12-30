@@ -280,6 +280,22 @@ def test_an_income_answer_must_say_month_and_nothing_else_to_be_a_form_option(ra
     assert _income("google_forms", raw).value == "Unclear"
 
 
+@pytest.mark.parametrize("raw", [
+    "Between -25000 and -66000 per month", "-₹25,000 – ₹66,000 per month", "Between ₹25,000 and -₹66,000 per month",
+    "Between \u221225,000 and \u221266,000 per month", "+25,000 to +66,000 per month", "per month: -25,000 to 66,000",
+])
+def test_an_income_with_a_unary_minus_is_not_a_form_option(raw):
+    assert _income("google_forms", raw).value == "Unclear"
+
+
+@pytest.mark.parametrize("raw", [
+    "25,000 -66,000 per month", "₹25,000-₹66,000 per month", "Rs.25,000 - Rs.66,000 per month", "Rs.25,000 -66,000 per month",
+    "Between ₹25,000 – ₹66,000 per month", "25000-66000 per month",
+])
+def test_the_dash_of_an_income_range_and_a_currency_prefix_still_match_the_option(raw):
+    assert _income("google_forms", raw).value == INCOME_LOW
+
+
 def test_the_income_correction_reads_the_complete_answer_not_the_copy_cut_for_storage():
     # "per year" lies beyond max_raw_chars: the stored copy is cut before it, the correction must still see it
     long_raw = "Between ₹25,000 – ₹66,000 per month " + "x" * 3000 + " per year"
