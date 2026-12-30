@@ -115,7 +115,11 @@ Per submission, in this order:
 1. Load the answer rows with no entry in `meta_data.translation.cells` or with status `failed`.
 2. Classify each answer locally (rules ported from the tool; no API):
    - English Latin text: nothing to do, no cell entry beyond `english`.
-   - Bilingual option "English/ native": the English part, no API (`bilingual_option`).
+   - KNOWN bilingual option "English/ native": the English part, no API (`bilingual_option`). Known: the native part is a label of
+     the persona's `option_dictionary` (for that language) or one of the code's OPTION_OVERRIDES, and its English is the English part.
+     A bilingual text that is not a known option is translated whole (nothing of the native part is dropped); to skip the call for
+     an option of the form, add its native label to `option_dictionary`. A state / district answer keeps its English part by the
+     shape alone.
    - Option found in the dictionary: use it (`dictionary`).
    - Native script or mixed: translate (source from the script; Hindi vs Marathi and Bengali vs Assamese from the `Language` column).
    - State / district in native script: translate / transliterate, then tidy-case.

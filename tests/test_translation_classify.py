@@ -79,6 +79,19 @@ def test_slash_form_is_bounded(text, expected):
     assert classify.bilingual_english(text) == expected
 
 
+@pytest.mark.parametrize("text, hint, expected", [
+    ("No/ಇಲ್ಲ", None, "No"), ("Yes / ಹೌದು", None, "Yes"), ("no / ಇಲ್ಲ", None, "no"), ("Male / पुरुष", "hi", "Male"),
+    ("Government school / ಸರ್ಕಾರಿ ಶಾಲೆ", None, "Government school"),      # in the dictionary below
+    ("School / में शिक्षक नहीं हैं", "hi", None),                           # the shape, but a sentence
+    ("Government-aided / ಸರ್ಕಾರಿ ಅನುದಾನಿತ", None, None),                  # a bilingual shape that is not a known option
+    ("Yes/ಇಲ್ಲ", None, None),                                              # a known native label with another English half
+    ("No ಇಲ್ಲ", None, None), ("ಇಲ್ಲ", None, None), ("good school", None, None),
+])
+def test_known_bilingual_english(text, hint, expected):
+    dictionary = {"kn": {"ಸರ್ಕಾರಿ ಶಾಲೆ": "Government school"}}
+    assert classify.known_bilingual_english(text, hint, dictionary) == expected
+
+
 # --- Romanized signal -----------------------------------------------------------------------------------------------
 
 def test_strong_signal_names_the_language_from_the_words():

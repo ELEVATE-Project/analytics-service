@@ -123,3 +123,37 @@ def test_a_header_that_was_translated_is_not_an_error(tmp_path):
     header_rows = [row for row in audit if row[3] == "header"]
     assert len(header_rows) == 1 and not header_rows[0][7].startswith("error")
     assert code == 0
+
+
+# ------------------------------------------------------------------------------------------------ bilingual options
+
+@pytest.mark.parametrize("text, expected", [
+    ("No/ಇಲ್ಲ", "No"), ("Yes / ಹೌದು", "Yes"), ("Male / पुरुष", "Male"),
+    ("School में शिक्षक नहीं हैं", None),            # no slash: free text, never cut down to its English start
+    ("School / में शिक्षक नहीं हैं", None),           # the shape, but not a known option
+    ("Yes/ಇಲ್ಲ", None),                              # a known native label with another English half
+    ("ಇಲ್ಲ", None), ("good school", None),
+])
+def test_only_a_known_bilingual_option_is_cut_to_its_english_part(text, expected):
+    assert tool.known_bilingual_english(text, "kn") == expected
+
+
+def _plan(cells, header=("Language", "Question", "State")):
+    rows = [[*cells]]
+    return tool.Plan(Path("youth_kn.csv"), list(header), rows)
+
+
+def test_a_sentence_after_an_english_word_is_sent_to_translation_not_kept_as_that_word():
+    plan = _plan(["kn", "School में शिक्षक नहीं हैं", "x"])
+    plan.plan_cells({}, include_weak=False)
+    assert (0, 1) not in plan.direct and (0, 1) in plan.actions
+    plan = _plan(["kn", "School / में शिक्षक नहीं हैं", "x"])
+    plan.plan_cells({}, include_weak=False)
+    assert (0, 1) not in plan.direct and (0, 1) in plan.actions
+
+
+def test_a_known_bilingual_option_still_needs_no_call_and_a_place_name_keeps_its_english_half():
+    plan = _plan(["kn", "No/ಇಲ್ಲ", "Karnataka / ಕರ್ನಾಟಕ"])
+    plan.plan_cells({}, include_weak=False)
+    assert plan.direct[(0, 1)] == "No" and (0, 1) not in plan.actions
+    assert plan.direct[(0, 2)] == "Karnataka" and (0, 2) not in plan.actions       # the State column

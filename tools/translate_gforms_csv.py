@@ -15,7 +15,8 @@ A file already ending in " - translated.csv" is skipped as an input. An existing
 The audit files hold the respondents' original text: keep the data folders and the cache out of git.
 
 What it does to a cell (the column Timestamp, Language and "Column N" are never touched):
-  bilingual option "English/ native"          -> the English part is kept as is (no API call), e.g. "No/ಇಲ್ಲ" -> "No"
+  KNOWN bilingual option "English/ native"    -> the English part is kept as is (no API call), e.g. "No/ಇಲ್ಲ" -> "No"
+                                                 (the native part is one of OPTION_OVERRIDES; any other bilingual cell is translated whole)
   native script only / mixed native + Latin  -> translation (src = the script; Devanagari: the row's / file's language,
                                                  Hindi by default; Bengali script: Assamese when the language says so)
   state / district columns, native script    -> transliteration (a name is spelled, not translated)
@@ -155,17 +156,29 @@ def romanized_signal(text: str) -> Tuple[str, Optional[str]]:
 
 
 def bilingual_english(text: str) -> Optional[str]:
-    """The English part of a bilingual option such as "No/ಇಲ್ಲ" or "Government-aided ಸರ್ಕಾರಿ ..."; None when it is not one."""
+    """The English part of a text with the shape "English / native" (a slash form only; "School में शिक्षक नहीं हैं" has no
+    slash and is free text); None when it does not have that shape."""
     t = text.strip()
-    if "/" in t:
-        left, right = t.split("/", 1)
-        if has_latin(left) and not scripts_in(left) and scripts_in(right) and not has_latin(right):
-            return left.strip()
+    if "/" not in t:
         return None
-    m = re.match(r"^([^\u0900-\u0DFF]*[A-Za-z][^\u0900-\u0DFF]*?)\s+([\u0900-\u0DFF][^A-Za-z]*)$", t, re.S)
-    if m:
-        return m.group(1).strip()
+    left, right = t.split("/", 1)
+    if has_latin(left) and not scripts_in(left) and scripts_in(right) and not has_latin(right):
+        return left.strip()
     return None
+
+
+def known_bilingual_english(text: str, lang: Optional[str]) -> Optional[str]:
+    """The English part of a bilingual option when the option is a KNOWN one (the native part is one of OPTION_OVERRIDES and its
+    English is the English part: "No/ಇಲ್ಲ"), else None and the cell is translated whole, so that nothing of the native part is
+    lost ("School / में शिक्षक नहीं हैं" has the shape, but says more than "School")."""
+    english = bilingual_english(text)
+    if english is None:
+        return None
+    native = text.strip().split("/", 1)[1].strip().rstrip(".").strip()
+    known = OPTION_OVERRIDES.get(native)
+    if known is None or " ".join(known.casefold().split()) != " ".join(english.casefold().split()).strip(" .,;:"):
+        return None
+    return english
 
 
 # Single-word option labels that machine translation gets wrong or awkward. Only words checked by hand.
@@ -375,7 +388,8 @@ class Plan:
                     continue
                 sc = scripts_in(cell)
                 if sc:
-                    english = bilingual_english(cell)
+                    # a place name keeps its English half by the shape alone; any other cell only when the option is a known one
+                    english = bilingual_english(cell) if self.is_location(c, resolved_headers) else known_bilingual_english(cell, lang)
                     if english is not None:
                         self.direct[(r, c)] = english
                         self.stats["bilingual_option"] += 1

@@ -90,15 +90,30 @@ def test_no_answers_no_results_no_call():
     assert results == [] and client.calls == []
 
 
-def test_bilingual_option_uses_the_english_part_without_a_call():
-    results, client = run([answer(1, "No/ಇಲ್ಲ"), answer(2, "Government-aided / ಸರ್ಕಾರಿ ಅನುದಾನಿತ")])  # CHANGED: slash form only
+def test_a_known_bilingual_option_uses_the_english_part_without_a_call():
+    config = TranslationConfig(option_dictionary={"kn": {"ಸರ್ಕಾರಿ ಅನುದಾನಿತ": "Government-aided"}})
+    results, client = run([answer(1, "No/ಇಲ್ಲ"), answer(2, "Government-aided / ಸರ್ಕಾರಿ ಅನುದಾನಿತ")], config)
     assert client.calls == []
     assert [(r.kind, r.status, r.translated, r.method) for r in results] == [
         (KIND_BILINGUAL_OPTION, STATUS_OK, "No", METHOD_ENGLISH_PART),
         (KIND_BILINGUAL_OPTION, STATUS_OK, "Government-aided", METHOD_ENGLISH_PART)]
 
 
-def test_bilingual_option_in_a_location_question_is_tidy_cased():
+def test_a_bilingual_shape_that_is_not_a_known_option_is_translated_whole():
+    # not in the dictionary, and a sentence behind a one-word English start: nothing of the native part may be dropped
+    results, client = run([answer(1, "Government-aided / ಸರ್ಕಾರಿ ಅನುದಾನಿತ"), answer(2, "School / में शिक्षक नहीं हैं", hint="hi")])
+    assert [(c[0], c[1][0]) for c in client.calls] == [
+        (METHOD_TRANSLATE, "Government-aided / ಸರ್ಕಾರಿ ಅನುದಾನಿತ"), (METHOD_TRANSLATE, "School / में शिक्षक नहीं हैं")]
+    assert [(r.kind, r.method) for r in results] == [(KIND_MIXED, METHOD_TRANSLATE)] * 2
+    assert all(r.translated is not None and r.translated.startswith("EN[") for r in results)
+
+
+def test_a_known_native_label_with_a_different_english_half_is_translated_whole():
+    results, client = run([answer(1, "Yes/ಇಲ್ಲ")])          # "ಇಲ್ಲ" is No: the halves disagree
+    assert len(client.calls) == 1 and results[0].kind == KIND_MIXED
+
+
+def test_bilingual_option_in_a_location_question_is_tidy_cased():  # a place name keeps its English half by the shape alone
     config = TranslationConfig(location={"state": "translate"})
     results, client = run([answer(1, "tamil nadu/ತಮಿಳುನಾಡು", key="state")], config)
     assert client.calls == [] and results[0].translated == "Tamil Nadu"

@@ -9,7 +9,7 @@ import difflib
 import gzip
 import re
 from pathlib import Path
-from typing import AbstractSet, Callable, Collection, Counter, Dict, Optional, Tuple
+from typing import AbstractSet, Callable, Collection, Counter, Dict, Mapping, Optional, Tuple
 
 # Unicode block -> script name
 SCRIPT_BLOCKS = (
@@ -224,6 +224,31 @@ def bilingual_english(text: str) -> Optional[str]:
         return None
     native_limit = max(BILINGUAL_MAX_NATIVE_RATIO * _non_blank_len(english), BILINGUAL_MIN_NATIVE_CHARS)
     if _non_blank_len(right) > native_limit:
+        return None
+    return english
+
+
+def _label_key(text: str) -> str:
+    """A label for comparison: case-folded, one space between words, no end punctuation."""
+    return " ".join(text.casefold().split()).strip(" .,;:")
+
+
+def known_bilingual_english(text: str, hint: Optional[str], option_dictionary: Mapping[str, Mapping[str, str]]) -> Optional[str]:
+    """
+    The English part of a bilingual option "English / native" when that option is KNOWN, else None (the answer is then
+    translated whole, so no word of it is lost). Known: the text has the bilingual shape (`bilingual_english`) AND its native part
+    is a label of the persona's `option_dictionary` for that language, or one of OPTION_OVERRIDES ("ಇಲ್ಲ", "ಹೌದು", "पुरुष" ...),
+    whose English is the English part ("No/ಇಲ್ಲ" -> "No"). The shape alone does not tell that the two halves say the same:
+    "School / में शिक्षक नहीं हैं" has the shape, and is a sentence with more in it than "School".
+    """
+    english = bilingual_english(text)
+    if english is None:
+        return None
+    native = text.strip().split("/", 1)[1].strip()
+    src = native_source(scripts_in(native).most_common(1)[0][0], hint)
+    labels = {**OPTION_OVERRIDES, **option_dictionary.get(src, {})}
+    known_english = labels.get(native.rstrip(".").strip())
+    if known_english is None or _label_key(known_english) != _label_key(english):
         return None
     return english
 

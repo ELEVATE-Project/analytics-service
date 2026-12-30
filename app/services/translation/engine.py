@@ -3,7 +3,8 @@ Classification + conversion of the answers of one submission (docs/feedback-tran
 
 Decision order per answer (rules ported from the offline translate_gforms_csv tool):
   1. empty text                                -> english, nothing to store
-  2. bilingual option "English/ native"        -> the English part, no call
+  2. KNOWN bilingual option "English/ native"  -> the English part, no call (a location answer: by its shape; any other
+       bilingual text is translated whole, see classify.known_bilingual_english)
   3. native option label in the option dictionary (language of the answer) -> the dictionary English, no call
   4. state / district question (config.location)
        native text -> translate or transliterate, then tidy-case; Latin text stays untouched (never Romanized)
@@ -88,7 +89,10 @@ def _classify(position: int, answer: AnswerIn, config: TranslationConfig) -> Uni
     scripts = classify.scripts_in(text)
 
     if len(scripts) > 0:
-        english_part = classify.bilingual_english(text)
+        # a place name is kept in its English half by the shape alone (a location answer is no sentence); any other answer
+        # only when the option is a known one, so that no meaning of the native half is dropped
+        english_part = (classify.bilingual_english(text) if is_location
+                        else classify.known_bilingual_english(text, hint, config.option_dictionary))
         if english_part is not None:
             if is_location:
                 english_part = classify.clean_location(english_part)
