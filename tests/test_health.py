@@ -82,7 +82,9 @@ def test_a_dependency_that_is_not_configured_does_not_degrade_the_service(monkey
 def test_the_consumer_is_read_from_the_kafka_consumer_group_not_from_how_a_process_was_started():
     up = h.consumer_status({"status": "up", "consumer_group": {"state": "STABLE", "members": 2}})
     assert up == {"status": "up", "members": 2, "group_state": "STABLE"}
-    assert h.consumer_status({"status": "up", "consumer_group": {"state": "PREPARING_REBALANCE", "members": 1}})["status"] == "up"
+    assert h.consumer_status({"status": "up", "consumer_group": {"state": "PREPARING_REBALANCING", "members": 1}})["status"] == "up"
+    for state in ("PREPARING_REBALANCING", "COMPLETING_REBALANCING"):               # the real names of confluent_kafka.ConsumerGroupState
+        assert h.consumer_status({"status": "up", "consumer_group": {"state": state, "members": 2}})["status"] == "up"
     for state, members in [("EMPTY", 0), ("DEAD", 0), ("STABLE", 0)]:
         down = h.consumer_status({"status": "up", "consumer_group": {"state": state, "members": members}})
         assert down["status"] == "down" and down["error"] == "no consumer in the group"
@@ -153,41 +155,98 @@ def test_the_checks_are_kept_for_a_few_seconds_so_that_probes_cannot_hammer_the_
 
 # ------------------------------------------------------------------------------------------------ the checks themselves
 
-class _Pool:
-    def __init__(self, fail=False):
-        self.fail, self.queries = fail, []
+class _Connection:
+    def __init__(self, pool):
+        self.pool, self.terminated = pool, False
 
-    def acquire(self):
-        pool = self
-
-        class _Ctx:
-            async def __aenter__(self):
-                if pool.fail:
-                    raise OSError("pool exhausted")
-                return SimpleNamespace(fetchval=pool._fetchval)
-
-            async def __aexit__(self, *exc):
-                return False
-        return _Ctx()
-
-    async def _fetchval(self, sql):
-        self.queries.append(sql)
+    async def fetchval(self, sql, timeout=None):
+        self.pool.queries.append(sql)
+        if self.pool.query_hangs:
+            await asyncio.sleep(30)
         return 1
+
+    def terminate(self):
+        self.terminated = True
+
+
+class _Pool:
+    def __init__(self, acquire_fails=False, query_hangs=False, release_hangs=False):
+        self.acquire_fails, self.query_hangs, self.release_hangs = acquire_fails, query_hangs, release_hangs
+        self.queries, self.connections, self.released, self.timeouts = [], [], 0, []
+
+    async def acquire(self, timeout=None):
+        self.timeouts.append(timeout)
+        if self.acquire_fails:
+            raise OSError("pool exhausted")
+        connection = _Connection(self)
+        self.connections.append(connection)
+        return connection
+
+    async def release(self, connection, timeout=None):
+        self.timeouts.append(timeout)
+        self.released += 1
+        if self.release_hangs:
+            await asyncio.sleep(30)
+
+
+def _with_pool(pool, scenario):
+    from app.database.db import db
+
+    async def run():
+        db.pool = pool
+        try:
+            return await scenario()
+        finally:
+            db.pool = None
+    return _run(run())
 
 
 def test_postgres_is_down_without_a_pool_and_up_when_select_1_answers():
-    from app.database.db import db
+    async def no_pool():
+        return await h.check_postgres()
+    assert _with_pool(None, no_pool)["status"] == "down"
+    pool = _Pool()
+    assert _with_pool(pool, h.check_postgres) == {"status": "up"}
+    assert pool.queries == ["SELECT 1"] and pool.released == 1 and not pool.connections[0].terminated
+    assert pool.timeouts == [h.POSTGRES_STEP_TIMEOUT_SECONDS] * 2          # acquire and release are bounded too
+
+
+def test_a_hung_query_is_cut_and_its_connection_is_closed_not_returned_to_the_pool(monkeypatch):
+    monkeypatch.setattr(h, "POSTGRES_STEP_TIMEOUT_SECONDS", 0.05)
+    pool = _Pool(query_hangs=True)
 
     async def scenario():
-        assert (await h.check_postgres())["status"] == "down"
-        pool = _Pool()
-        db.pool = pool
+        # the connection's own timeout does not fire on the fake: the outer limit does, and the clean-up still runs
         try:
-            assert await h.check_postgres() == {"status": "up"}
-            assert pool.queries == ["SELECT 1"]
-        finally:
-            db.pool = None
-    _run(scenario())
+            await asyncio.wait_for(h.check_postgres(), timeout=0.1)
+        except asyncio.TimeoutError:
+            pass
+    _with_pool(pool, scenario)
+    assert pool.connections[0].terminated is True and pool.released == 1
+
+
+def test_a_release_that_hangs_does_not_keep_the_check_waiting(monkeypatch):
+    monkeypatch.setattr(h, "POSTGRES_STEP_TIMEOUT_SECONDS", 0.05)
+    pool = _Pool(release_hangs=True)
+
+    async def scenario():
+        async def hang_release(connection, timeout=None):
+            pool.timeouts.append(timeout)
+            await asyncio.wait_for(asyncio.sleep(30), timeout=timeout)       # what asyncpg does with its timeout argument
+        pool.release = hang_release
+        return await asyncio.wait_for(h.check_postgres(), timeout=1.0)
+    assert _with_pool(pool, scenario) == {"status": "up"}                    # the query answered: Postgres is up
+    assert pool.connections[0].terminated is True                            # the connection that would not be released is dropped
+
+
+def test_a_failing_acquire_is_reported_by_the_class_of_the_error(monkeypatch):
+    _fakes(monkeypatch)
+    pool = _Pool(acquire_fails=True)
+
+    async def scenario():
+        return await h._run(h.check_postgres)
+    result = _with_pool(pool, scenario)
+    assert result["status"] == "down" and result["error"] == "OSError"
 
 
 def test_kafka_is_down_with_no_broker_degraded_without_the_topic_and_up_with_both(monkeypatch):
@@ -304,3 +363,8 @@ def test_checked_at_is_when_the_checks_ran_not_when_the_cached_answer_was_given(
     first = _report()[1]["checked_at"]
     monkeypatch.setattr(h, "datetime", SimpleNamespace(now=lambda tz=None: (_ for _ in ()).throw(AssertionError("clock read"))))
     assert _report()[1]["checked_at"] == first        # served from the cache: the stored time, no new clock reading
+
+
+def test_the_group_states_are_names_that_the_kafka_library_really_has():
+    from confluent_kafka import ConsumerGroupState
+    assert set(h.GROUP_ACTIVE_STATES) <= {state.name for state in ConsumerGroupState}

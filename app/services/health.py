@@ -41,6 +41,7 @@ from app.config import settings
 logger = logging.getLogger("analytics_service.health")
 
 CHECK_TIMEOUT_SECONDS = 4.0        # one dependency, whatever it does; the checks run side by side
+POSTGRES_STEP_TIMEOUT_SECONDS = 1.2      # acquire, query and release each, three steps inside the 4 seconds
 KAFKA_METADATA_TIMEOUT_SECONDS = 1.8     # the broker metadata, then the consumer group: two requests inside the 4 seconds
 TEMPORAL_RPC_TIMEOUT_SECONDS = 2.5
 CACHE_SECONDS = 5.0
@@ -50,7 +51,7 @@ NOT_CONFIGURED, CONFIGURED, MISCONFIGURED = "not_configured", "configured", "mis
 HEALTHY, UNHEALTHY = "healthy", "unhealthy"          # the overall status; DEGRADED is the third value
 
 CRITICAL_DEPENDENCIES = ("postgres",)               # down: overall unhealthy and HTTP 503
-GROUP_ACTIVE_STATES = ("STABLE", "PREPARING_REBALANCE", "COMPLETING_REBALANCE")   # a group with members in one of these is running
+GROUP_ACTIVE_STATES = ("STABLE", "PREPARING_REBALANCING", "COMPLETING_REBALANCING")   # confluent_kafka.ConsumerGroupState names; a group with members in one of these is running
 
 Check = Callable[[], Awaitable[Dict[str, Any]]]
 
@@ -62,12 +63,23 @@ def _text_set(value: Any) -> bool:
 # ------------------------------------------------------------------------------------------------ the checks
 
 async def check_postgres() -> Dict[str, Any]:
+    """SELECT 1 on a pooled connection. Acquiring, querying and RELEASING each have a time limit of their own: the release of
+    a connection whose query hung would otherwise wait for it, and the outer timeout only returns after that cleanup."""
     from app.database.db import db
     pool = db.pool
     if pool is None:
         return {"status": DOWN, "error": "pool not connected"}
-    async with pool.acquire() as conn:
-        await conn.fetchval("SELECT 1")
+    connection = await pool.acquire(timeout=POSTGRES_STEP_TIMEOUT_SECONDS)
+    try:
+        await connection.fetchval("SELECT 1", timeout=POSTGRES_STEP_TIMEOUT_SECONDS)
+    except BaseException:
+        connection.terminate()         # a connection with a failed or cancelled query is closed, never given back to the pool
+        raise
+    finally:
+        try:
+            await pool.release(connection, timeout=POSTGRES_STEP_TIMEOUT_SECONDS)
+        except Exception:  # noqa: BLE001 - the query answered; only the clean-up failed, so the connection is dropped
+            connection.terminate()
     return {"status": UP}
 
 
