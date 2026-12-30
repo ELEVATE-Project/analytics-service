@@ -39,6 +39,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import httpx
 
+from app.services.loopback import is_loopback_host
 from app.services.translation.types import (
     ERROR_AUTH, ERROR_BAD_REQUEST, ERROR_SERVICE, GLOSSARY_CORRECTED, GLOSSARY_FLAGGED, GLOSSARY_MODES, ConvertedText,
     TranslationServiceError)
@@ -85,11 +86,16 @@ class TaaSClient:
     def __init__(self, url: str, token: str, tenant_id: str, *, translation_provider: str, translation_model: str,
                  transliteration_provider: str, transliteration_model: str, timeout_seconds: float = 150.0,
                  max_retries: int = 2, backoff_seconds: float = 1.0, max_batch_size: int = 100, glossary: str = "off",
-                 trace_id: Optional[str] = None, transport: Optional[httpx.AsyncBaseTransport] = None):
+                 trace_id: Optional[str] = None, transport: Optional[httpx.AsyncBaseTransport] = None,
+                 allow_insecure_http: bool = False):
         url = _check_text("url", url)
         parts = urllib.parse.urlsplit(url)
         if parts.scheme.lower() not in ("http", "https") or parts.hostname is None:
             raise ValueError("TaaSClient url must be an http:// or https:// URL")
+        if parts.scheme.lower() == "http" and not allow_insecure_http and not is_loopback_host(parts.hostname):
+            # the bearer token and the respondents' answers are in every request
+            raise ValueError("TaaSClient url is plaintext http:// to a host other than this machine; use https:// "
+                             "or pass allow_insecure_http=True for a service inside your own network")
         self._base_url = url.rstrip("/")
         self._token = _check_text("token", token)
         self._tenant_id = _check_text("tenant_id", tenant_id)

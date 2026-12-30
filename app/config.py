@@ -6,6 +6,10 @@ from urllib.parse import urlsplit
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.services.loopback import is_loopback_host
+from app.services.taas_budget import (
+    BUDGET_GROUPS, BUDGET_MAX_SECONDS, BUDGET_TEXTS_PER_GROUP, worst_case_translation_seconds)
+
 ALLOWED_STORAGE_PROVIDERS = {"gcp", "aws", "azure", "oci"}
 # Which service answers every LLM call. One provider per running process, chosen here at startup.
 ALLOWED_LLM_PROVIDERS = ("openrouter", "bedrock")
@@ -153,6 +157,8 @@ class Settings(BaseSettings):
     TAAS_TIMEOUT_SECONDS: float = Field(default=150.0)
     TAAS_MAX_RETRIES: int = Field(default=2)
     TAAS_MAX_BATCH_SIZE: int = Field(default=100)
+    # Plaintext http:// to a host other than this machine is refused unless this is true (the token is in every request).
+    TAAS_ALLOW_INSECURE_HTTP: bool = Field(default=False)
 
     # SetFit Statement Categorization
     SETFIT_MODEL_ID: str = Field(default="")
@@ -341,6 +347,31 @@ class Settings(BaseSettings):
                         f"LLM_PROVIDER=bedrock it must be a Bedrock model or inference-profile id "
                         f"(for example global.openai.gpt-6-luna)."
                     )
+        return self
+
+    @model_validator(mode="after")
+    def validate_taas_plan_fits_the_activity_deadline(self) -> "Settings":
+        """The translation activity saves its results only when every request is back, so the worst case of the request plan
+        (timeouts, retries and the batch size's number of requests) must fit its deadline; see app.services.taas_budget."""
+        worst = worst_case_translation_seconds(self.TAAS_TIMEOUT_SECONDS, self.TAAS_MAX_RETRIES, self.TAAS_MAX_BATCH_SIZE)
+        if worst > BUDGET_MAX_SECONDS:
+            raise ValueError(
+                f"TAAS_TIMEOUT_SECONDS={self.TAAS_TIMEOUT_SECONDS:g}, TAAS_MAX_RETRIES={self.TAAS_MAX_RETRIES} and "
+                f"TAAS_MAX_BATCH_SIZE={self.TAAS_MAX_BATCH_SIZE} allow the translation of one submission {worst} s in the worst case "
+                f"({BUDGET_GROUPS} groups of {BUDGET_TEXTS_PER_GROUP} texts, one request after another), more than the {BUDGET_MAX_SECONDS} s "
+                f"its activity may run. Lower the timeout or the retries, or raise the batch size.")
+        return self
+
+    @model_validator(mode="after")
+    def validate_taas_url_is_not_plaintext_over_a_network(self) -> "Settings":
+        """The token and the respondent text travel in every request: plaintext http:// is for the machine itself (loopback) unless
+        the operator accepts it with TAAS_ALLOW_INSECURE_HTTP=true (an in-network service such as http://taas:8000)."""
+        if self.TAAS_URL != "" and urlsplit(self.TAAS_URL).scheme.lower() == "http" and not self.TAAS_ALLOW_INSECURE_HTTP \
+                and not is_loopback_host(urlsplit(self.TAAS_URL).hostname):
+            raise ValueError(
+                "TAAS_URL is a plaintext http:// URL to a host other than this machine: the token and the respondents' answers "
+                "would travel unencrypted. Use https://, or set TAAS_ALLOW_INSECURE_HTTP=true to accept plain http for a "
+                "service inside your own network.")
         return self
 
     @field_validator("TAAS_URL")

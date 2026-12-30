@@ -614,6 +614,33 @@ def test_a_failed_translation_stops_the_workflow_before_extraction(monkeypatch):
     asyncio.run(run())
 
 
+class _ActivityFailure(RuntimeError):
+    """What the workflow sees of a failed activity: an ActivityError whose cause is an ApplicationError with a type."""
+    def __init__(self, cause_type):
+        super().__init__("Activity task failed")
+        self.cause = type("Cause", (), {"type": cause_type, "details": ()})()
+
+
+@pytest.mark.parametrize("cause_type, prior, recorded", [
+    ("TranslationSetupError", 3, 2),         # a rejected token or a bad config: the attempt claimed on dispatch is given back
+    ("TranslationSetupError", None, 0),      # the first run of a submission: nothing is used up
+    ("TranslationFailedError", 3, 3),        # a real translation failure keeps its attempt
+    ("RuntimeError", None, 1),
+])
+def test_a_translation_setup_failure_does_not_use_up_a_retry_attempt(monkeypatch, cause_type, prior, recorded):
+    async def run():
+        exec_mock, _, _ = install_fake_workflow_context(monkeypatch, activity_results={
+            workflows_module.feedback_translation_activity: _ActivityFailure(cause_type)})
+        payload = _payload([TRANSLATION_STEP, EXTRACTION_STEP])
+        if prior is not None:
+            payload["process_status"] = {"retry_attempt": prior}
+        with pytest.raises(RuntimeError):
+            await workflows_module.ConfigDrivenProcessingWorkflow().run(payload)
+        last = exec_mock.call_args_list[-1].args[1]
+        assert last["status"] == "failed" and last["process_status"]["retry_attempt"] == recorded
+    asyncio.run(run())
+
+
 def test_a_step_already_marked_success_is_skipped(monkeypatch):
     async def run():
         exec_mock, _, _ = install_fake_workflow_context(monkeypatch, activity_results={
@@ -855,7 +882,7 @@ def test_the_translation_activity_budget_follows_the_taas_settings(monkeypatch):
     assert translation_activity_timeout_seconds() == 1800          # never below 30 minutes
     monkeypatch.setattr(settings, "TAAS_TIMEOUT_SECONDS", 600.0)
     monkeypatch.setattr(settings, "TAAS_MAX_RETRIES", 5)
-    assert translation_activity_timeout_seconds() == 4 * 3600      # capped: 4 x (6 x 600 + 31) is more than four hours
+    assert translation_activity_timeout_seconds() == 14524         # the largest settings with the default batch: 4 x (6 x 600 + 31), under the cap
 
 
 def test_a_small_batch_size_means_more_requests_and_a_bigger_budget(monkeypatch):
@@ -866,4 +893,4 @@ def test_a_small_batch_size_means_more_requests_and_a_bigger_budget(monkeypatch)
     monkeypatch.setattr(settings, "TAAS_MAX_BATCH_SIZE", 25)
     assert translation_activity_timeout_seconds() == 8 * 453       # 4 groups x 2 requests of up to 25 of the 40 texts
     monkeypatch.setattr(settings, "TAAS_MAX_BATCH_SIZE", 1)
-    assert translation_activity_timeout_seconds() == 4 * 3600      # 160 requests: capped, never unbounded
+    assert translation_activity_timeout_seconds() == 5 * 3600      # 160 requests: capped, never unbounded (the settings validator refuses this plan)

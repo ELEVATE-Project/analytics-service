@@ -332,6 +332,16 @@ def test_the_constructor_refuses_a_bad_setting(kwargs, match):
         TaaSClient(**options)
 
 
+def test_the_client_refuses_plaintext_http_to_another_host_unless_it_is_allowed():
+    options = dict(token=TOKEN, tenant_id=TENANT, translation_provider="p", translation_model="m",
+                   transliteration_provider="p", transliteration_model="m")
+    with pytest.raises(ValueError, match="plaintext"):
+        TaaSClient(url="http://taas:8000", **options)
+    assert TaaSClient(url="http://taas:8000", allow_insecure_http=True, **options) is not None
+    assert TaaSClient(url="http://localhost:8001", **options) is not None
+    assert TaaSClient(url="https://taas.example.org", **options) is not None
+
+
 def test_a_bad_language_code_or_a_non_string_text_is_a_programming_error():
     client = _client(_echo)
     with pytest.raises(ValueError, match="src"):

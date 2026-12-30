@@ -26,7 +26,7 @@ from app.database.feedback_translation_operations import (
     save_translation_results,
     translation_guard_problem,
 )
-from app.database.operations import fetch_retryable_submissions, insert_or_update_submission
+from app.database.operations import claim_submission_for_retry, fetch_retryable_submissions, insert_or_update_submission
 from app.services.translation.types import (
     ERROR_AUTH, ERROR_SERVICE, STATUS_FAILED, STATUS_NEEDS_REVIEW, STATUS_OK, AnswerResult)
 from seed_support import FEEDBACK_PROGRAM_NAME, PERSONAS, seed_config
@@ -466,4 +466,38 @@ def test_the_retry_sweep_skips_translation_failed_but_takes_an_ordinary_failed_t
         from app.database.operations import fetch_retryable_submission_for_retry
         async with pool.acquire() as c:
             assert await fetch_retryable_submission_for_retry(c, exhausted, exhausted, "mitra") is not None
+    _run(body)
+
+
+def test_a_manual_retry_of_translation_failed_gets_a_fresh_global_budget_and_an_ordinary_failure_does_not():
+    async def body(conn, pool):
+        exhausted = await _store(conn, ["bad:a"])
+        ordinary = await _store(conn, ["bad:b"])
+        await conn.execute(
+            "UPDATE submissions SET status = 'failed', process_status = jsonb_build_object('retry_attempt', 5)")
+        await conn.execute(
+            "UPDATE feedback_submissions SET meta_data = jsonb_build_object('translation', jsonb_build_object('status', 'translation_failed')) "
+            "WHERE submission_id = $1", exhausted)
+        await conn.execute(
+            "UPDATE feedback_submissions SET meta_data = jsonb_build_object('translation', jsonb_build_object('status', 'failed')) "
+            "WHERE submission_id = $1", ordinary)
+        async with pool.acquire() as c:
+            assert await claim_submission_for_retry(c, ordinary, "mitra") is None          # the global cap of 5 still holds
+            claimed = await claim_submission_for_retry(c, exhausted, "mitra")
+        assert claimed is not None and claimed["retry_attempt"] == 1                      # fresh: the counter restarts
+        assert claimed["process_status"]["retry_attempt"] == 1
+        stored = await conn.fetchval("SELECT (process_status->>'retry_attempt')::int FROM submissions WHERE submission_id = $1", exhausted)
+        assert stored == 1
+    _run(body)
+
+
+def test_the_claim_still_refuses_a_submission_that_is_neither_failed_nor_processing():
+    async def body(conn, pool):
+        done = await _store(conn, ["bad:a"])
+        await conn.execute("UPDATE submissions SET status = 'success'")
+        await conn.execute(
+            "UPDATE feedback_submissions SET meta_data = jsonb_build_object('translation', jsonb_build_object('status', 'translation_failed')) "
+            "WHERE submission_id = $1", done)
+        async with pool.acquire() as c:
+            assert await claim_submission_for_retry(c, done, "mitra") is None
     _run(body)

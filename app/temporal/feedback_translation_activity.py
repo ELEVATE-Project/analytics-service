@@ -1,5 +1,4 @@
 import logging
-import math
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
 
 from temporalio import activity
@@ -14,6 +13,7 @@ from app.database.feedback_translation_operations import (
     load_translation_inputs,
     save_translation_results,
 )
+from app.services.taas_budget import activity_timeout_seconds
 from app.services.translation import TaaSClient, parse_translation_config, translate_answers
 from app.services.translation.types import (
     ERROR_AUTH,
@@ -70,7 +70,8 @@ def default_client_factory(config: TranslationConfig, trace_id: Optional[str] = 
         translation_provider=config.translation_provider, translation_model=config.translation_model,
         transliteration_provider=config.transliteration_provider, transliteration_model=config.transliteration_model,
         timeout_seconds=settings.TAAS_TIMEOUT_SECONDS, max_retries=settings.TAAS_MAX_RETRIES,
-        max_batch_size=settings.TAAS_MAX_BATCH_SIZE, glossary=config.glossary, trace_id=trace_id)
+        max_batch_size=settings.TAAS_MAX_BATCH_SIZE, glossary=config.glossary, trace_id=trace_id,
+        allow_insecure_http=settings.TAAS_ALLOW_INSECURE_HTTP)
 
 
 class LazyTranslatorClient:
@@ -253,22 +254,12 @@ async def feedback_translation_activity(params: Dict[str, Any]) -> Dict[str, Any
         raise
 
 
-# What the budget assumes about one submission: at most this many (method, language) groups, each of at most this many
-# distinct texts (a Google Forms response has about 20 to 30 answers). TAAS_MAX_BATCH_SIZE decides how many requests that is.
-BUDGET_GROUPS = 4
-BUDGET_TEXTS_PER_GROUP = 40
-BUDGET_MAX_SECONDS = 4 * 3600
-
-
 def translation_activity_timeout_seconds() -> int:
     """
-    The start_to_close_timeout of the translation activity, from the TaaS settings. The worst case of ONE request is
-    (retries + 1) attempts of TAAS_TIMEOUT_SECONDS each plus the doubling waits between them (1 s, 2 s ...). The requests of one
-    submission run one after another: BUDGET_GROUPS groups of up to BUDGET_TEXTS_PER_GROUP texts, split into requests of
-    TAAS_MAX_BATCH_SIZE (a small batch size means more requests). The budget is that many worst-case requests, at least
-    30 minutes and at most BUDGET_MAX_SECONDS. A timeout of the activity would throw away the groups already translated
-    (results are saved when all of them are back), so it must not come first.
+    The start_to_close_timeout of the translation activity, from the TaaS settings (app.services.taas_budget: the worst case
+    of all the requests of one submission, one after another, at least 30 minutes, at most 5 hours). The settings validator
+    refuses a TAAS_TIMEOUT_SECONDS / TAAS_MAX_RETRIES / TAAS_MAX_BATCH_SIZE combination whose worst case is above that cap,
+    so the activity deadline never comes before the end of a permitted run (it would throw away the groups already translated:
+    results are saved when all of them are back).
     """
-    worst_request = (settings.TAAS_MAX_RETRIES + 1) * settings.TAAS_TIMEOUT_SECONDS + sum(2 ** n for n in range(settings.TAAS_MAX_RETRIES))
-    requests = BUDGET_GROUPS * math.ceil(BUDGET_TEXTS_PER_GROUP / settings.TAAS_MAX_BATCH_SIZE)
-    return min(BUDGET_MAX_SECONDS, max(1800, math.ceil(requests * worst_request)))
+    return activity_timeout_seconds(settings.TAAS_TIMEOUT_SECONDS, settings.TAAS_MAX_RETRIES, settings.TAAS_MAX_BATCH_SIZE)

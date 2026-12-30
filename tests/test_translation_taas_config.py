@@ -154,9 +154,51 @@ def test_taas_settings_default_to_not_configured_and_the_token_is_a_secret(monke
     assert marker not in repr(built) and marker not in str(built.TAAS_TOKEN) and marker not in repr(built.TAAS_TOKEN)
 
 
-@pytest.mark.parametrize("value", ["https://taas.example.org", "http://localhost:8000", "http://taas:8000", "https://h/base"])
+@pytest.mark.parametrize("value", ["https://taas.example.org", "http://localhost:8000", "http://127.0.0.1:8001", "http://[::1]:8000",
+                                   "https://taas:8000", "https://h/base"])
 def test_a_good_taas_url_is_accepted(value):
     assert Settings(TAAS_URL=value).TAAS_URL == value
+
+
+@pytest.mark.parametrize("value", ["http://taas:8000", "http://taas.example.org", "http://10.0.0.5:8000", "http://host.docker.internal:8001"])
+def test_plaintext_http_to_another_host_needs_the_explicit_opt_in(value):
+    with pytest.raises(ValueError, match="TAAS_ALLOW_INSECURE_HTTP"):
+        Settings(TAAS_URL=value)
+    assert Settings(TAAS_URL=value, TAAS_ALLOW_INSECURE_HTTP=True).TAAS_URL == value
+    assert Settings(TAAS_URL=value.replace("http://", "https://", 1)).TAAS_URL.startswith("https://")
+
+
+def test_the_insecure_http_opt_in_is_off_by_default():
+    assert Settings(_env_file=None).TAAS_ALLOW_INSECURE_HTTP is False
+
+
+@pytest.mark.parametrize("kwargs", [
+    dict(TAAS_TIMEOUT_SECONDS=150, TAAS_MAX_RETRIES=2, TAAS_MAX_BATCH_SIZE=1),         # 160 requests of up to 456 s
+    dict(TAAS_TIMEOUT_SECONDS=600, TAAS_MAX_RETRIES=5, TAAS_MAX_BATCH_SIZE=10),
+])
+def test_a_request_plan_that_cannot_fit_the_activity_deadline_is_refused_at_startup(kwargs):
+    with pytest.raises(ValueError, match="TAAS_MAX_BATCH_SIZE"):
+        Settings(_env_file=None, **kwargs)
+
+
+@pytest.mark.parametrize("kwargs", [
+    dict(),                                                                             # the defaults: about 30 minutes
+    dict(TAAS_TIMEOUT_SECONDS=600, TAAS_MAX_RETRIES=5, TAAS_MAX_BATCH_SIZE=100),        # the largest timeout and retries, default batch: 14,524 s
+    dict(TAAS_TIMEOUT_SECONDS=150, TAAS_MAX_RETRIES=2, TAAS_MAX_BATCH_SIZE=10),
+])
+def test_a_request_plan_that_fits_is_accepted(kwargs):
+    from app.services.taas_budget import BUDGET_MAX_SECONDS, worst_case_translation_seconds
+    built = Settings(_env_file=None, **kwargs)
+    assert worst_case_translation_seconds(built.TAAS_TIMEOUT_SECONDS, built.TAAS_MAX_RETRIES, built.TAAS_MAX_BATCH_SIZE) <= BUDGET_MAX_SECONDS
+
+
+@pytest.mark.parametrize("host, expected", [
+    ("localhost", True), ("LOCALHOST", True), ("a.localhost", True), ("127.0.0.1", True), ("127.9.9.9", True), ("::1", True),
+    ("[::1]", True), ("taas", False), ("localhost.example.org", False), ("10.0.0.5", False), ("0.0.0.0", False), ("", False), (None, False),
+])
+def test_loopback_hosts(host, expected):
+    from app.services.loopback import is_loopback_host
+    assert is_loopback_host(host) is expected
 
 
 @pytest.mark.parametrize("value", ["ftp://x", "taas.example.org", "http://", "https://u:p@h", "https://h/?a=1", "https://h/#x",

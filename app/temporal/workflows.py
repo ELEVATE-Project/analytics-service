@@ -29,6 +29,13 @@ with workflow.unsafe.imports_passed_through():
     )
     from app.config import settings
 
+def _is_translation_setup_failure(error: BaseException) -> bool:
+    """True when the translation activity failed with a TranslationSetupError (through the ActivityError's cause): a missing or
+    rejected token, a persona config that cannot be used. Retrying cannot help until someone repairs it, and it must not use up
+    the submission's retry attempts either: the retry that follows the repair has to be able to run."""
+    return getattr(getattr(error, "cause", None), "type", None) == "TranslationSetupError"
+
+
 def _failure_stages(error: BaseException) -> Optional[list]:
     """The stage list the extraction activity attached to its failure (ApplicationError details `{"stages": [...]}`,
     reached through the ActivityError's cause), or None when the failure carries none."""
@@ -316,6 +323,10 @@ class ConfigDrivenProcessingWorkflow:
             # Carry forward the retry_attempt counter from process_status (already claimed upon dispatch)
             prior_process_status = payload.get("process_status") or {}
             retry_attempt = prior_process_status.get("retry_attempt") or 1
+            if _is_translation_setup_failure(e):
+                # a setup problem (token, config) is not an attempt of the submission: give back the one claimed on dispatch
+                # (the same as a config failure, which records no retry_attempt at all), so the retry after the repair is not refused
+                retry_attempt = max(retry_attempt - 1, 0)
 
             # Update status to 'failed' with error details
             await workflow.execute_activity(
