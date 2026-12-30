@@ -176,6 +176,15 @@ def test_the_message_of_an_item_failure_is_not_repeated():
     assert "echoed" not in str(error) and "क" not in str(error)
 
 
+def test_an_unknown_failure_kind_of_an_item_never_enters_the_message_and_counts_as_a_service_failure():
+    def handler(request):
+        return httpx.Response(200, json=_ok([{"id": "0", "status": "failed",
+                                              "error": {"kind": "क leaked-name-9876", "message": "x"}}]))
+    error = _error(_client(handler), texts=["क"])
+    assert "leaked" not in str(error) and "क" not in str(error) and "9876" not in str(error)
+    assert error.kind == "service" and "service" in str(error)
+
+
 # ------------------------------------------------------------------------------------------------ HTTP errors
 
 @pytest.mark.parametrize("status", [401, 403])

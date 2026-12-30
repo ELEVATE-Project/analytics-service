@@ -58,6 +58,8 @@ MAX_ITEMS_PER_REQUEST = 200                # TaaS refuses a request with more it
 MAX_RETRIES_LIMIT = 5                      # the wait doubles on every retry: 20 retries would sleep for days
 MAX_TIMEOUT_SECONDS = 600                  # one attempt, as a whole
 
+_ITEM_ERROR_KINDS = ("auth", "bad_request", "service")        # the failure kinds an item of a TaaS answer may carry
+
 _PROVIDER_AUTH_REASON = re.compile(r"\bHTTP (?:401|403)\b")     # a 502 detail: "provider 'x' is unavailable: HTTP 401"
 _REQUEST_ID = re.compile(r"req_[0-9A-Z]{26}")
 
@@ -264,7 +266,7 @@ class TaaSClient:
             if status == "failed":
                 error = item.get("error")
                 kind = error.get("kind") if isinstance(error, dict) else None
-                failed_kinds.append(kind if isinstance(kind, str) else "service")
+                failed_kinds.append(kind if kind in _ITEM_ERROR_KINDS else "service")     # a word of TaaS, never an arbitrary string
                 texts.append("")
                 continue
             text = item.get("text")

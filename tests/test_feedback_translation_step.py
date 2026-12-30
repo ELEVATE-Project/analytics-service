@@ -114,6 +114,16 @@ def test_the_language_column_may_not_be_a_question_header():
     assert "language.column" in config_setting_problems(config)["translation"]
 
 
+@pytest.mark.parametrize("alias", ["भाषा / Language", "Language / भाषा", "ಭಾಷೆ / Language"])
+def test_a_bilingual_header_that_the_upload_reduces_to_the_language_column_is_refused_too(alias):
+    # the adapter reads "भाषा / Language" as the Language column and drops the question that lists it: say so at save time
+    config = _gforms([TRANSLATION_STEP, EXTRACTION_STEP], translation=dict(MODELS))
+    config["language"]["column"] = "Language"
+    next(iter(config["forms"].values()))["questions"][0]["headers"].append(alias)
+    with pytest.raises(ValueError, match="language.column"):
+        validate_feedback_config_keys(config)
+
+
 @pytest.mark.parametrize("code", ["h", "HI", "hin1", "h-i", ""])
 def test_an_option_dictionary_language_code_must_be_two_or_three_lower_case_letters(code):
     with pytest.raises(ValueError, match="option_dictionary"):
@@ -247,6 +257,19 @@ def test_a_stored_translated_message_counts_as_finished_whatever_the_cell_says()
     assert partly["status"] == "failed" and partly["cells"]["4"]["status"] == "ok" and partly["cells"]["6"]["status"] == "failed"
     late = _merge(None, [_result(4, status=STATUS_FAILED)], stored_sequences=[4])     # no cell yet, text stored by another run
     assert late["status"] == "success" and late["cells"]["4"]["status"] == "ok"
+
+
+def test_a_late_success_does_not_replace_the_flags_of_a_cell_whose_text_an_earlier_run_stored():
+    flagged = AnswerResult(sequence=4, kind="native", status="needs_review", translated="Stored text", method="translate",
+                           src="hi", glossary="flagged")
+    first = _merge(None, [flagged], stored_sequences=[4])
+    assert first["cells"]["4"]["status"] == "needs_review" and first["cells"]["4"]["glossary"] == "flagged"
+    # an overlapping run finishes the same answer later: its text was NOT written (the row was no longer NULL)
+    late = _merge(first, [_result(4, translated="Other text")], stored_sequences=[4], already_stored=[4])
+    assert late["cells"]["4"] == first["cells"]["4"]
+    # a result whose text THIS run wrote does replace the cell, as before
+    fresh = _merge(first, [_result(4, translated="Other text")], stored_sequences=[4], already_stored=[])
+    assert fresh["cells"]["4"]["status"] == "ok" and "glossary" not in fresh["cells"]["4"]
 
 
 def test_an_uncounted_attempt_keeps_the_count_and_never_reaches_translation_failed():
@@ -826,9 +849,21 @@ def test_the_translation_activity_budget_follows_the_taas_settings(monkeypatch):
     from app.temporal.feedback_translation_activity import translation_activity_timeout_seconds
     monkeypatch.setattr(settings, "TAAS_TIMEOUT_SECONDS", 150.0)
     monkeypatch.setattr(settings, "TAAS_MAX_RETRIES", 2)
-    assert translation_activity_timeout_seconds() == 1812          # 4 x (3 x 150 + 1 + 2)
+    monkeypatch.setattr(settings, "TAAS_MAX_BATCH_SIZE", 100)
+    assert translation_activity_timeout_seconds() == 1812          # 4 groups x 1 request x (3 x 150 + 1 + 2)
     monkeypatch.setattr(settings, "TAAS_TIMEOUT_SECONDS", 30.0)
     assert translation_activity_timeout_seconds() == 1800          # never below 30 minutes
     monkeypatch.setattr(settings, "TAAS_TIMEOUT_SECONDS", 600.0)
     monkeypatch.setattr(settings, "TAAS_MAX_RETRIES", 5)
-    assert translation_activity_timeout_seconds() == 4 * (6 * 600 + 31)
+    assert translation_activity_timeout_seconds() == 4 * 3600      # capped: 4 x (6 x 600 + 31) is more than four hours
+
+
+def test_a_small_batch_size_means_more_requests_and_a_bigger_budget(monkeypatch):
+    from app.config import settings
+    from app.temporal.feedback_translation_activity import translation_activity_timeout_seconds
+    monkeypatch.setattr(settings, "TAAS_TIMEOUT_SECONDS", 150.0)
+    monkeypatch.setattr(settings, "TAAS_MAX_RETRIES", 2)
+    monkeypatch.setattr(settings, "TAAS_MAX_BATCH_SIZE", 25)
+    assert translation_activity_timeout_seconds() == 8 * 453       # 4 groups x 2 requests of up to 25 of the 40 texts
+    monkeypatch.setattr(settings, "TAAS_MAX_BATCH_SIZE", 1)
+    assert translation_activity_timeout_seconds() == 4 * 3600      # 160 requests: capped, never unbounded

@@ -231,6 +231,7 @@ def merge_translation_meta(
     transliteration_model: str,
     glossary: str,
     stored_sequences: Collection[int] = (),
+    already_stored: Collection[int] = (),
     count_attempt: bool = True,
 ) -> Dict[str, Any]:
     """
@@ -241,7 +242,10 @@ def merge_translation_meta(
     only because the token was rejected), and the status: success when no cell is failed, else translation_failed once
     attempts reached `max_attempts` (never when the attempt was not counted), else failed.
     `stored_sequences` are the answers whose `translated_message` is stored (read under the lock): such an answer is
-    finished, so a failed cell of it is recorded as ok. No text of any answer goes in.
+    finished, so a failed cell of it is recorded as ok. `already_stored` are those among them whose text was stored BEFORE
+    this run's own write (by an overlapping run): the text of this run was not written for them, so their stored finished
+    cell keeps its metadata (a needs_review or glossary flag of the stored text must not be replaced by an `ok`).
+    No text of any answer goes in.
     """
     cells: Dict[str, Any] = {}
     previous_attempts = 0
@@ -253,11 +257,12 @@ def merge_translation_meta(
         if isinstance(stored_attempts, int) and not isinstance(stored_attempts, bool) \
                 and existing.get("status") != STATUS_TRANSLATION_FAILED:
             previous_attempts = stored_attempts
+    earlier = set(already_stored)
     for result in results:
         stored_cell = cells.get(str(result.sequence))
-        if result.status not in FINISHED_STATUSES and stored_cell is not None \
-                and stored_cell.get("status") in FINISHED_STATUSES:
-            continue                       # a late failure must not undo a finished cell
+        if stored_cell is not None and stored_cell.get("status") in FINISHED_STATUSES \
+                and (result.status not in FINISHED_STATUSES or result.sequence in earlier):
+            continue                       # a late failure must not undo a finished cell, nor a late success change its flags
         cells[str(result.sequence)] = {
             "kind": result.kind, "method": result.method, "src": result.src, "status": result.status}
         if result.glossary is not None:         # the TaaS glossary acted on this answer: "corrected" or "flagged", never the words
@@ -349,6 +354,7 @@ async def save_translation_results(
                 submission_id, tenant_code, sequences, texts,
             )
             stored_count = len(updated)
+        written_now = {row["sequence"] for row in updated} if len(sequences) > 0 else set()
         stored_rows = await conn.fetch(
             """
             SELECT sequence FROM feedbacks
@@ -361,7 +367,9 @@ async def save_translation_results(
             existing if isinstance(existing, dict) else None, results, max_attempts=max_attempts, run_at=moment,
             service=service, translation_provider=translation_provider, translation_model=translation_model,
             transliteration_provider=transliteration_provider, transliteration_model=transliteration_model, glossary=glossary,
-            stored_sequences=[r["sequence"] for r in stored_rows], count_attempt=count_attempt)
+            stored_sequences=[r["sequence"] for r in stored_rows],
+            already_stored=[r["sequence"] for r in stored_rows if r["sequence"] not in written_now],
+            count_attempt=count_attempt)
         await conn.execute(
             """
             UPDATE feedback_submissions

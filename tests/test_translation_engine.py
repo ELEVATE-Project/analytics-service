@@ -216,6 +216,17 @@ def test_weak_romanized_nearly_identical_result_is_skipped_as_english():
     assert (r.kind, r.status, r.translated, r.method, r.src) == (KIND_ROMANIZED_WEAK, STATUS_SKIPPED, None, METHOD_ROMANIZED, "te")
 
 
+@pytest.mark.parametrize("marker", ["flagged", "corrected"])
+def test_a_glossary_result_survives_the_nearly_identical_shortcut_of_a_weak_romanized_answer(marker):
+    from app.services.translation.types import ConvertedText
+    text = "blorp zinta frewq"
+    same = ConvertedText("Blorp zinta frewq.", marker)
+    results, _ = run([answer(1, text, hint="te")], client=FakeClient(outputs={("translate", f"NAT[{text}]"): same}))
+    r = results[0]
+    assert r.glossary == marker and r.translated == "Blorp zinta frewq."
+    assert r.status == STATUS_NEEDS_REVIEW                  # a weak conversion is always reviewed, and the glossary result is kept
+
+
 def test_weak_romanized_with_unknown_language_is_skipped_and_never_guessed():
     for hint in (None, "en", "ta"):
         results, client = run([answer(1, "blorp zinta frewq", hint=hint)])

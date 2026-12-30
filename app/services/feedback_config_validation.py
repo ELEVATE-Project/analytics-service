@@ -232,10 +232,13 @@ def _check_translation_against_forms(config: Dict[str, Any]) -> None:
     language = config.get("language")
     column = language.get("column") if isinstance(language, dict) else None
     if isinstance(column, str):
-        wanted = _header_key(column)
+        # compared the way the upload reads the file: the adapter reduces a bilingual header to its English text, so
+        # "भाषा / Language" IS the Language column and would silently drop the question that lists it
+        from app.api.services.feedback_gforms import normalise_header      # at call time: the upload module imports this one's package
+        wanted = _header_key(normalise_header(column))
         for q in questions:
             headers = q.get("headers")
-            if isinstance(headers, list) and any(_header_key(h) == wanted for h in headers):
+            if isinstance(headers, list) and any(isinstance(h, str) and _header_key(normalise_header(h)) == wanted for h in headers):
                 raise ValueError(
                     f"Feedback config language.column {column!r} is also a header of the question "
                     f"{q.get('question_key')!r}: the Language column is not a question; remove it from the forms")

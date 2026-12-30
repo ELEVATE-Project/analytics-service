@@ -44,7 +44,7 @@ _TAAS_PROVIDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:+\-]{0,49}$")
 _TAAS_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:+\-]{0,199}$")
 MIN_MAX_ATTEMPTS = 1
 MAX_MAX_ATTEMPTS = 4
-_LANGUAGE_CODE_RE = re.compile(r"^[a-z]{2,3}$")
+_LANGUAGE_CODE_RE = re.compile(r"[a-z]{2,3}")      # used with fullmatch: "$" would let "kn\n" through
 
 
 def _fail(path: str, message: str) -> None:
@@ -89,7 +89,7 @@ def _check_taas_task(value: Any, path: str) -> None:
             _fail(f"{path}.{key}", f"must be a string, got {type(item).__name__}")
         if item.strip() == "":
             _fail(f"{path}.{key}", "must not be empty")
-        if pattern.match(item) is None:
+        if pattern.fullmatch(item) is None:
             _fail(f"{path}.{key}", f"must be letters, digits and . _ / : + - only (up to {limit} characters), got {item!r}")
 
 
@@ -124,7 +124,7 @@ def validate_translation_config(raw: Any) -> None:
     if "option_dictionary" in block:
         dictionary = _check_object(block["option_dictionary"], "option_dictionary")
         for language, labels in dictionary.items():
-            if not isinstance(language, str) or _LANGUAGE_CODE_RE.match(language) is None:
+            if not isinstance(language, str) or _LANGUAGE_CODE_RE.fullmatch(language) is None:
                 _fail("option_dictionary", f"has the language key {language!r}; use a lower-case language code such as 'hi' or 'kn'")
             labels = _check_object(labels, f"option_dictionary[{language!r}]")
             for native, english in labels.items():

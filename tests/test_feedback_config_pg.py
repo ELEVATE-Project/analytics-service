@@ -384,6 +384,22 @@ def test_set_dry_run_validates_and_rolls_back():
     _run(body)
 
 
+def test_set_checks_the_ingestion_schema_with_the_adapter_of_the_config_it_goes_into():
+    # a wide_form (Google Forms) schema may leave data.submissionDate optional; a conversation_rows (Mitra) one may not
+    async def body(conn):
+        schema = json.loads(json.dumps(GFORMS_INGESTION_SCHEMA))
+        schema["create"]["optional"].append("data.extra")
+        done = await set_feedback_config_value("Youth_Voice", "google_forms", "ingestion_schema", schema)
+        assert done["changed"] is True
+        stored = (await _versions(conn, "Youth_Voice", "google_forms"))[-1]["config"]["ingestion_schema"]
+        assert "data.submissionDate" in stored["create"]["optional"] and "data.extra" in stored["create"]["optional"]
+        before = await conn.fetchval("SELECT count(*) FROM config_version")
+        with pytest.raises(ValueError, match="must include"):
+            await set_feedback_config_value("Youth_Voice", "mitra", "ingestion_schema", schema)
+        assert await conn.fetchval("SELECT count(*) FROM config_version") == before          # nothing was written
+    _run(body)
+
+
 @pytest.mark.parametrize("key,value,needle", [
     ("max_csv_upload_bytes", "100", "positive integer"),
     ("max_csv_upload_bytes", 0, "positive integer"),

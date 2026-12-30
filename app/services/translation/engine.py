@@ -234,7 +234,8 @@ def _finish(pending: _Pending, outcome: _Outcome) -> AnswerResult:
     if glossary == GLOSSARY_FLAGGED:
         status = STATUS_NEEDS_REVIEW            # the glossary knows a term of this answer that the model may have got wrong
     if kind == KIND_ROMANIZED_WEAK:
-        if classify.nearly_identical(pending.text, english):
+        # a glossary result (a flagged term, an explicit correction) is never discarded as "it was English all along"
+        if glossary is None and classify.nearly_identical(pending.text, english):
             # converting changed nothing: it was English all along, so the original stands
             return _result(answer, kind, STATUS_SKIPPED, None, pending.method, pending.src)
         status = STATUS_NEEDS_REVIEW

@@ -132,3 +132,14 @@ def test_falsy_but_valid_values_are_not_mistaken_for_missing():
     # an empty object is a valid location / dictionary: nothing configured, nothing rejected
     validate_translation_config({**TASKS, "location": {}, "option_dictionary": {}})
     assert parse_translation_config({**TASKS, "location": {}, "option_dictionary": {"kn": {}}}).option_dictionary == {"kn": {}}
+
+
+def test_a_language_key_or_a_provider_or_model_with_a_trailing_newline_is_refused():
+    base = {"service": "taas", "translation": {"provider": "bhashini", "model": "m"},
+            "transliteration": {"provider": "bhashini", "model": "m"}}
+    for bad in ({"option_dictionary": {"kn\n": {"ಇಲ್ಲ": "No"}}},
+                {"translation": {"provider": "bhashini\n", "model": "m"}},
+                {"translation": {"provider": "bhashini", "model": "m\n"}}):
+        with pytest.raises(ValueError):
+            validate_translation_config({**base, **bad})
+    validate_translation_config({**base, "option_dictionary": {"kn": {"ಇಲ್ಲ": "No"}}})      # the valid key still passes
