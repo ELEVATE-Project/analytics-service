@@ -271,6 +271,61 @@ def test_an_income_that_names_another_period_than_a_month_is_not_a_form_option(r
     assert _income("google_forms", raw).value == "Unclear"
 
 
+@pytest.mark.parametrize("raw", [
+    "₹25,000 से ₹66,000 प्रति वर्ष",                 # Hindi: per year
+    "₹25,000 से ₹66,000 सालाना", "Between ₹25,000 – ₹66,000 per annum", "₹25,000 – ₹66,000",   # per annum; no period at all
+    "ತಿಂಗಳಿಗೆ ₹25,000 – ₹66,000 ನಡುವೆ ವರ್ಷಕ್ಕೆ",       # says month and year
+])
+def test_an_income_answer_must_say_month_and_nothing_else_to_be_a_form_option(raw):
+    assert _income("google_forms", raw).value == "Unclear"
+
+
+def test_the_income_correction_reads_the_complete_answer_not_the_copy_cut_for_storage():
+    # "per year" lies beyond max_raw_chars: the stored copy is cut before it, the correction must still see it
+    long_raw = "Between ₹25,000 – ₹66,000 per month " + "x" * 3000 + " per year"
+    field = _income("google_forms", long_raw)
+    assert (field.value, field.status) == ("Unclear", "unmapped")
+    assert len(field.raw_value) <= fx.DEFAULT_MAX_RAW_CHARS
+
+
+def test_the_income_correction_returns_the_spelling_of_the_config():
+    low = "≥ ₹25,000 AND < ₹66,000"
+    config = replace(_config(_field("monthly_household_income", categories=["< ₹25,000", low, "Unclear"])), source="google_forms")
+    answer = {"monthly_household_income": {"value": "Unclear", "raw": "Between ₹25,000 – ₹66,000 per month"}}
+    field = _parse(config, answer)["monthly_household_income"]
+    assert (field.value, field.value_list) == (low, (low,))
+
+
+def test_a_very_long_band_label_cannot_push_the_justification_over_the_limit():
+    label = "≥ 16 and < 22 " + "y" * 280
+    bands = [{"label": "< 16", "min": None, "max": 16}, {"label": label, "min": 16, "max": 22}, {"label": "≥ 22", "min": 22, "max": None}]
+    config = _config(_field("age", "integer", min=0, max=120, bands=bands, categories=[PNTS, "Unclear", INV]))
+    for model_reason in (None, "The range crosses two bands."):
+        entry = {"value": "Unclear", "raw": "16-21 years", "justification": model_reason}
+        field = _parse(config, {"age": entry})["age"]
+        assert field.value == label
+        assert len(field.justification) <= fx.MAX_JUSTIFICATION_CHARS
+
+
+@pytest.mark.parametrize("raw", ["-16 to -21 years", "+16 to +21", "000016000021", "16 -21", "\u221216 \u221221"])
+def test_an_age_with_a_sign_or_one_long_digit_string_is_not_corrected(raw):
+    field = _parse(_config(AGE), {"age": {"value": "Unclear", "raw": raw}})["age"]
+    assert (field.value, field.status) == ("Unclear", "unmapped")
+
+
+@pytest.mark.parametrize("raw", ["16-21 years", "16 - 21 years", "16\u201321", "16 to 21", "16.5-17.5 years"])
+def test_an_ordinary_age_range_is_still_corrected(raw):
+    field = _parse(_config(AGE), {"age": {"value": "Unclear", "raw": raw}})["age"]
+    assert (field.value, field.status) == ("≥ 16 and < 22", "extracted")
+
+
+def test_the_age_correction_reads_the_complete_answer_not_the_copy_cut_for_storage():
+    # a decisive sign beyond max_raw_chars must still prevent the correction
+    raw = "16-21 years " + " " * 3000 + "-5"
+    field = _parse(_config(AGE), {"age": {"value": "Unclear", "raw": raw}})["age"]
+    assert (field.value, field.status) == ("Unclear", "unmapped")
+
+
 def test_the_income_correction_is_for_google_forms_sessions_only():
     for source in ("mitra", None):
         field = _income(source, "Between ₹25,000 – ₹66,000 per month")

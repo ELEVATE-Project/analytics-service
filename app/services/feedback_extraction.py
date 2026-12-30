@@ -1688,7 +1688,8 @@ def _map_field(spec: FieldSpec, entry: Mapping[str, Any], config: Optional[Extra
     limits = config.limits if config is not None else DEFAULT_LIMITS
     placeholders = config.placeholders if config is not None else DEFAULT_PLACEHOLDER_KEYS
     result = _map_field_values(spec, entry, limits, placeholders, config)
-    result = _correct_gforms_option(spec, result, config)
+    full_raw = entry.get("raw")
+    result = _correct_gforms_option(spec, result, config, full_raw.strip() if isinstance(full_raw, str) else None)
     raw = _neutralise(result.raw_value) if spec.keeps_raw else None
     # result.justification is set only by the code itself (a correction it made), never by the model: it is added
     # after the model's own reason, which stays as it was
@@ -1697,38 +1698,53 @@ def _map_field(spec: FieldSpec, entry: Mapping[str, Any], config: Optional[Extra
 
 
 _AMOUNT_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
-# The two income options of the form are per MONTH: an answer that names another period is not one of them.
-_OTHER_PERIOD_RE = re.compile(r"\b(?:year|yearly|annual|annually|week|weekly|day|daily|lakh|lac|crore)s?\b", re.IGNORECASE)
+# The two income options of the form are per MONTH. The answer must say month in a language of the form (the words of the
+# form's own options: per month, प्रति माह, ತಿಂಗಳಿಗೆ, ਮਹੀਨਾ, મહિને, ମାସକୁ, నెలకు, প্ৰতিমাহে, दरमहा, மாதம்) and must not name another period.
+_MONTH_RE = re.compile(r"\b(?:month|monthly)\b|माह|महीन|मासिक|दरमहा|ತಿಂಗಳ|ਮਹੀਨ|મહિન|ମାସ|నెల|মাহ|মাস|மாத", re.IGNORECASE)
+_OTHER_PERIOD_RE = re.compile(
+    r"\b(?:year|yearly|annual|annually|annum|week|weekly|day|daily|lakh|lac|crore)s?\b"
+    r"|वर्ष|वार्षिक|साल|सप्ताह|हफ्त|दिन|लाख|करोड़|ವರ್ಷ|ವಾರ್ಷಿಕ|ವಾರ|ದಿನ|ಲಕ್ಷ|ਸਾਲ|ਹਫ਼ਤ|ਦਿਨ|ਲੱਖ|વર્ષ|વાર્ષિક|અઠવાડિ|દિવસ|લાખ"
+    r"|ବର୍ଷ|ସପ୍ତାହ|ଦିନ|ଲକ୍ଷ|సంవత్సర|వారం|రోజు|లక్ష|বছ|বৰ্ষ|সপ্তাহ|দিন|ஆண்டு|வருட|வாரம்|நாள்|லட்சம்",
+    re.IGNORECASE)
 
 
-def _correct_gforms_option(spec: FieldSpec, result: FieldResult, config: Optional[ExtractionConfig]) -> FieldResult:
+def _correct_gforms_option(spec: FieldSpec, result: FieldResult, config: Optional[ExtractionConfig],
+                           full_raw: Optional[str] = None) -> FieldResult:
     """
     Google Forms sessions only: an Unclear answer whose numbers are exactly the two numbers of a known questionnaire
-    option (GFORMS_OPTION_BANDS) gets the band of that option. Anything else is returned as it was.
+    option (GFORMS_OPTION_BANDS) gets the band of that option. Anything else is returned as it was. The COMPLETE raw answer
+    is read (`full_raw`), not the copy cut for storage.
     """
     options = GFORMS_OPTION_BANDS.get(spec.name)
     if options is None or config is None or config.source != SOURCE_GOOGLE_FORMS:
         return result
-    if result.value is None or _norm(result.value) != _norm(LABEL_UNCLEAR) or result.raw_value is None:
+    raw = full_raw if full_raw is not None else result.raw_value
+    if result.value is None or _norm(result.value) != _norm(LABEL_UNCLEAR) or raw is None:
         return result
-    if _OTHER_PERIOD_RE.search(result.raw_value) is not None:
+    if _MONTH_RE.search(raw) is None or _OTHER_PERIOD_RE.search(raw) is not None:
         return result
-    numbers = {float(n.replace(",", "").rstrip(".")) for n in _AMOUNT_RE.findall(result.raw_value) if n.replace(",", "") != ""}
+    numbers = {float(n.replace(",", "").rstrip(".")) for n in _AMOUNT_RE.findall(raw) if n.replace(",", "") != ""}
     label = options.get((min(numbers), max(numbers))) if len(numbers) == 2 else None
-    if label is None or not any(_norm(c) == _norm(label) for c in spec.categories):
+    if label is None:
         return result
-    note = f"Corrected by code: the answer is the form's option for the band {label}, so it is not Unclear."
-    return replace(result, value=label, value_list=(label,), status=STATUS_EXTRACTED, justification=note)
+    configured = _canonical(spec, label)          # the spelling the config uses, as for an answer of the model
+    if configured is None:
+        return result
+    note = f"Corrected by code: the answer is the form's option for the band {configured}, so it is not Unclear."
+    return replace(result, value=configured, value_list=(configured,), status=STATUS_EXTRACTED,
+                   justification=note[:MAX_JUSTIFICATION_CHARS])
 
 
 def _join_justification(model_text: Optional[str], code_note: Optional[str]) -> Optional[str]:
-    """The model's reason followed by the code's note; the model's reason is cut first when both do not fit."""
+    """The model's reason followed by the code's note, never longer than MAX_JUSTIFICATION_CHARS: the note is bounded
+    first, then the model's reason is cut to what is left."""
     if code_note is None:
         return model_text
+    note = code_note[:MAX_JUSTIFICATION_CHARS]
     if model_text is None:
-        return code_note
-    room = max(MAX_JUSTIFICATION_CHARS - len(code_note) - 1, 0)
-    return f"{model_text[:room].rstrip()} {code_note}"
+        return note
+    head = model_text[:max(MAX_JUSTIFICATION_CHARS - len(note) - 1, 0)].rstrip()
+    return note if head == "" else f"{head} {note}"
 
 
 def with_label(spec: FieldSpec, result: FieldResult) -> FieldResult:
@@ -1784,6 +1800,7 @@ def _map_field_values(spec: FieldSpec, entry: Mapping[str, Any], limits: Limits,
                 else:
                     multi_items = [part.strip() for part in re.split(r"[;,]", value) if len(part.strip()) > 0]
     raw = _text_or_none(entry.get("raw"), f"{where} raw")
+    full_raw = raw          # the corrections below read the COMPLETE answer: the stored copy is cut to max_raw_chars
     confidence = entry.get("confidence")
     if confidence is not None:
         # Optional and informational: a malformed one (85, "high", true) is ignored (stored NULL), it does not fail
@@ -1814,7 +1831,7 @@ def _map_field_values(spec: FieldSpec, entry: Mapping[str, Any], limits: Limits,
         if config is None:
             config = _bare_config(spec, limits, placeholders)
         if len(spec.bands) > 0:
-            return _map_banded(spec, integer_text, raw, confidence, config)
+            return _map_banded(spec, integer_text, raw, confidence, config, full_raw)
         return _map_integer(spec, integer_text, raw, confidence, config)
 
     if spec.multi:
@@ -1953,7 +1970,8 @@ def _map_single_list(spec: FieldSpec, items: List[str], raw: Optional[str], conf
 
 
 _DECIMAL_RE = re.compile(r"^-?\d{1,%d}(?:\.\d{1,4})?$" % MAX_BAND_NUMBER_DIGITS)
-_NUMBER_IN_TEXT_RE = re.compile(r"\d{1,%d}(?:\.\d{1,4})?" % MAX_BAND_NUMBER_DIGITS)   # also the digits of other scripts
+_NUMBER_IN_TEXT_RE = re.compile(r"\d+(?:\.\d+)?")          # a COMPLETE number, also in the digits of other scripts: never split
+_SIGNED_NUMBER_RE = re.compile(r"(?<![\w.])[-+\u2212]\d")    # -16, +16: a sign, not the dash of 16-21 (which follows a digit)
 
 
 def _band_holding_every_number(spec: FieldSpec, raw: Optional[str]) -> Optional[Band]:
@@ -1963,10 +1981,10 @@ def _band_holding_every_number(spec: FieldSpec, raw: Optional[str]) -> Optional[
     text without digits give None. Used only to put right a model that answered Unclear for a range that lies
     inside one band.
     """
-    if raw is None:
+    if raw is None or _SIGNED_NUMBER_RE.search(raw) is not None:
         return None
     numbers = [float(n) for n in _NUMBER_IN_TEXT_RE.findall(raw)]
-    if len(numbers) < 2 or any(n < spec.min_value or n > spec.max_value for n in numbers):
+    if len(numbers) < 2 or any(not math.isfinite(n) or n < spec.min_value or n > spec.max_value for n in numbers):
         return None
     bands = {next((b.label for b in spec.bands if b.holds(n)), None) for n in numbers}
     if len(bands) != 1 or None in bands:
@@ -1976,7 +1994,7 @@ def _band_holding_every_number(spec: FieldSpec, raw: Optional[str]) -> Optional[
 
 
 def _map_banded(spec: FieldSpec, value: Any, raw: Optional[str], confidence: Optional[float],
-                config: ExtractionConfig) -> FieldResult:
+                config: ExtractionConfig, full_raw: Optional[str] = None) -> FieldResult:
     """
     A numeric field stored as a BAND (the age): `value` is the label of the band that holds the stated number, the
     number itself (decimals allowed: 15.5) is kept as `raw_value`. The model may also answer one of the field's
@@ -1988,7 +2006,7 @@ def _map_banded(spec: FieldSpec, value: Any, raw: Optional[str], confidence: Opt
         if canonical is not None:
             if _norm(canonical) == _norm(LABEL_UNCLEAR):
                 # "16-21 years" is Unclear only when it crosses a band; the model sometimes says so for a range inside one
-                band = _band_holding_every_number(spec, raw)
+                band = _band_holding_every_number(spec, full_raw if full_raw is not None else raw)
                 if band is not None:
                     note = (f"Corrected by code: every number in the answer lies in the band {band.label}, "
                             f"so it is not Unclear.")
