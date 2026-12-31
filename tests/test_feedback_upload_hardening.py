@@ -510,7 +510,7 @@ def test_events_are_published_in_that_order_under_one_key(monkeypatch):
     h.run(file_bytes=_csv(_session(SESS_A, "1001", bot="91") + _session(SESS_B, "1002", bot="90")
                           + _session(SESS_C, "1003", bot="91") + _session("d" * 32, "1004", bot="9")))
     payloads = h.push.call_args.args[0]
-    assert [json.loads(value)["submissionId"] for value, _ in payloads] == ["1004", "1002", "1001", "1003"]
+    assert [json.loads(value)["submissionId"] for value, _ in payloads] == ["1,004", "1,002", "1,001", "1,003"]
     # one key = one partition: the order of publishing is the order of consuming, whatever the partition count
     assert {key for _, key in payloads} == {"7"}
 

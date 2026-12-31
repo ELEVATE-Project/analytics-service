@@ -842,7 +842,7 @@ def test_background_all_sessions_published_status_success(monkeypatch):
     # (bot id ascending) is the order in which they are consumed
     assert [key for _, key in payloads] == ["7", "7"]
     event = json.loads(payloads[0][0])
-    assert event["submissionType"] == "feedback" and event["submissionId"] == "1001"
+    assert event["submissionType"] == "feedback" and event["submissionId"] == "1,001"
     assert event["tags"]["programId"] == PROGRAM["id"] and event["tags"]["leaderCategoryId"] == LEADER["id"]
     # status was moved to in_progress first
     assert h.update_status.await_args_list[0].args[:2] == (7, "in_progress")
@@ -865,7 +865,7 @@ def test_background_new_shape_sessions_build_events_with_the_right_questionnaire
     h.dlq.assert_not_called()
 
     before, after = _published_events(h)
-    assert (before["submissionId"], after["submissionId"]) == ("1001", "1002")
+    assert (before["submissionId"], after["submissionId"]) == ("1,001", "1,002")
     assert before["data"]["questionnaireVersion"] == "V1" and after["data"]["questionnaireVersion"] == "V2"
     for event, bot in ((before, "90"), (after, "91")):
         data = event["data"]
@@ -892,7 +892,7 @@ def test_background_questionnaire_version_boundary_and_start_of_session(monkeypa
     h.run(file_bytes=file_bytes)
     assert h.final[0] == "success"
     versions = {e["submissionId"]: e["data"]["questionnaireVersion"] for e in _published_events(h)}
-    assert versions == {"1001": "V2", "1002": "V1", "1003": "V1"}
+    assert versions == {"1,001": "V2", "1,002": "V1", "1,003": "V1"}
 
 
 def test_background_old_shape_sessions_are_also_stamped(monkeypatch):
@@ -973,13 +973,13 @@ def test_background_skipped_sessions_go_to_dlq_listed_in_meta_status_partial(mon
     assert meta["sessions_dead_lettered"] == 2
     assert "dlq_publish_error" not in meta
     skipped = {e["submissionId"]: e for e in meta["schema_validation_errors"]}
-    assert set(skipped) == {"1003", "1004"}
-    assert skipped["1003"]["sessionId"] == "c" * 32 and skipped["1003"]["problems"]
+    assert set(skipped) == {"1,003", "1,004"}
+    assert skipped["1,003"]["sessionId"] == "c" * 32 and skipped["1,003"]["problems"]
 
     (messages,) = h.dlq.call_args.args
     assert len(messages) == 2
     by_id = {headers["submissionId"]: (json.loads(value), headers) for value, headers in messages}
-    value, headers = by_id["1003"]
+    value, headers = by_id["1,003"]
     assert value["submissionType"] == "feedback" and value["sessionId"] == "c" * 32
     assert value["tenantCode"] == "mitra" and value["csvUploadId"] == 7 and value["problems"]
     assert headers["sessionId"] == "c" * 32 and headers["tenantCode"] == "mitra"
@@ -997,7 +997,7 @@ def test_background_schema_failed_event_is_skipped_and_dead_lettered(monkeypatch
         assert (report_type, event_type) == ("feedback", "create")
         # the schema is the persona config's, loaded once for the upload (not a global setting)
         assert feedback_schema == ACTIVE_CONFIG["config"]["ingestion_schema"]
-        return (["'data.messages' is empty"] if event["submissionId"] == "1002"
+        return (["'data.messages' is empty"] if event["submissionId"] == "1,002"
                 else real(event, report_type, event_type, feedback_schema=feedback_schema))
 
     monkeypatch.setattr(uploads_service_module, "validate_ingestion_schema", fail_second)
@@ -1006,10 +1006,10 @@ def test_background_schema_failed_event_is_skipped_and_dead_lettered(monkeypatch
     assert status == "partial"          # CHANGED: was "success"
     assert meta["rows_pushed"] == 1 and meta["sessions_skipped"] == 1
     assert meta["schema_validation_errors"] == [
-        {"submissionId": "1002", "sessionId": "b" * 32, "problems": ["'data.messages' is empty"]}
+        {"submissionId": "1,002", "sessionId": "b" * 32, "problems": ["'data.messages' is empty"]}
     ]
     (messages,) = h.dlq.call_args.args
-    assert [headers["submissionId"] for _, headers in messages] == ["1002"]
+    assert [headers["submissionId"] for _, headers in messages] == ["1,002"]
 
 
 def test_background_dlq_failure_is_recorded_but_upload_still_finishes_partial(monkeypatch):
