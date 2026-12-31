@@ -269,10 +269,10 @@ class Config:
             except Exception as exc:
                 raise RuntimeError(f"Could not load programs configuration from {self.programs_config_path}") from exc
 
-        # Program defaults: prioritize programs_config.json "defaults", fallback to env or standard values
+        # Program defaults: read only from programs_config.json "defaults" (never fabricate hardcoded names)
         cfg_defaults = self.programs_config.get("defaults", {})
-        self.default_program_name = cfg_defaults.get("program_name") or e.get("DEFAULT_PROGRAM_NAME", "Shiksha Chaupals")
-        self.default_leader_category_name = cfg_defaults.get("leader_category") or e.get("DEFAULT_LEADER_CATEGORY_NAME", "Women leader (WL)")
+        self.default_program_name = cfg_defaults.get("program_name") or None
+        self.default_leader_category_name = cfg_defaults.get("leader_category") or None
 
         # Collect configured session types across programs (partitioned by submission_type)
         configured_st = []
@@ -819,8 +819,8 @@ def fetch_candidate_feedback_ids(source: Any, cfg: Config) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- transformation & classification
-def classify_by_config(row: dict, cfg: Config) -> tuple[Optional[str], str, str, Optional[str]]:
-    """Returns (submission_type, program_name, leader_category, source) using programs_config.json session_types or fallbacks."""
+def classify_by_config(row: dict, cfg: Config) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """Returns (submission_type, program_name, leader_category, source) strictly from programs_config.json."""
     session_type = row.get("session_type")
 
     # 1. Match against configured programs by session_type
@@ -829,15 +829,30 @@ def classify_by_config(row: dict, cfg: Config) -> tuple[Optional[str], str, str,
         sub_type = p_conf.get("submission_type")
         s_types = p_conf.get("session_types", [])
         if session_type and session_type in s_types:
-            return sub_type, p_conf.get("name", cfg.default_program_name), p_conf.get("leader_category", cfg.default_leader_category_name), p_conf.get("source")
+            prog_name = p_conf.get("name") or cfg.default_program_name
+            leader_cat = p_conf.get("leader_category") or cfg.default_leader_category_name
+            if not prog_name or not leader_cat:
+                logging.getLogger("migration").warning(
+                    "Skipping session_type=%r (submission_id=%s): missing program_name or leader_category in programs_config.json",
+                    session_type, row.get("submission_id"),
+                )
+                return None, None, None, None
+            return sub_type, prog_name, leader_cat, p_conf.get("source")
 
-    # 2. Fall back to standard discussion session types
+    # 2. Only fall back to configured defaults from programs_config.json (never fabricate)
+    if not cfg.default_program_name or not cfg.default_leader_category_name:
+        logging.getLogger("migration").warning(
+            "Skipping unmapped session_type=%r (submission_id=%s): no defaults configured in programs_config.json",
+            session_type, row.get("submission_id"),
+        )
+        return None, None, None, None
+
     if session_type in cfg.discussion_types:
         return "discussion", cfg.default_program_name, cfg.default_leader_category_name, None
 
     if cfg.unknown_policy == "story":
         return "story", cfg.default_program_name, cfg.default_leader_category_name, None
-    return None, cfg.default_program_name, cfg.default_leader_category_name, None
+    return None, None, None, None
 
 
 def clean_image_urls(urls: Optional[list]) -> list[str]:
@@ -1172,6 +1187,7 @@ def run_pipeline(cfg: Config, source: Any, geo: GeoMapping, org_resolver: Organi
     story_rows = []
     discussion_rows = []
     sent_tuples = []
+    skipped_classification = 0
 
     if delta_ids:
         sql_path = BASE_DIR / "submission.sql"
@@ -1180,7 +1196,6 @@ def run_pipeline(cfg: Config, source: Any, geo: GeoMapping, org_resolver: Organi
         # Process in chunks of batch_size
         chunk_size = cfg.batch_size
         total_raw_rows = 0
-        skipped_classification = 0
         for i in range(0, len(delta_ids), chunk_size):
             chunk = delta_ids[i:i + chunk_size]
             params = {
@@ -1228,6 +1243,7 @@ def run_pipeline(cfg: Config, source: Any, geo: GeoMapping, org_resolver: Organi
     feedback_sessions_map: dict[tuple[str, str, str], dict[str, list[dict]]] = {}
     # plain submission ids of the refreshed sessions prod returned rows for (logging only)
     refresh_fetched: set[str] = set()
+    refresh_unclassifiable: set[str] = set()
     total_feedback_rows = 0
     if delta_fb_ids:
         fb_sql_path = BASE_DIR / "feedback.sql"
@@ -1251,6 +1267,11 @@ def run_pipeline(cfg: Config, source: Any, geo: GeoMapping, org_resolver: Organi
             for row in fb_rows:
                 sub_type, prog_name, leader_cat, src = classify_by_config(row, cfg)
                 if sub_type != "feedback":
+                    if sub_type is None:
+                        skipped_classification += 1
+                        plain_sid = _plain_id(row.get("submission_id"))
+                        if plain_sid in refresh_fb:
+                            refresh_unclassifiable.add(plain_sid)
                     continue
                 src_val = src or "mitra"
                 row_st = str(row.get("session_type") or "")
@@ -1268,9 +1289,10 @@ def run_pipeline(cfg: Config, source: Any, geo: GeoMapping, org_resolver: Organi
 
     if dry_run:
         if feedback_candidates:
+            no_rows = len(refresh_fb) - len(refresh_fetched) - len(refresh_unclassifiable)
             log.info("[DRY-RUN] would refresh %d sessions (IN_PROGRESS → COMPLETED): re-sent as in-place updates "
-                     "(%d of them returned no rows from prod and would be left as they are).",
-                     len(refresh_fetched), len(refresh_fb) - len(refresh_fetched))
+                     "(%d returned no rows from prod, %d skipped due to missing/unmapped programs_config.json).",
+                     len(refresh_fetched), no_rows, len(refresh_unclassifiable))
         log.info("[DRY-RUN] Sample Story row: %s", story_rows[0][2] if story_rows else "None")
         log.info("[DRY-RUN] Sample Discussion row: %s", discussion_rows[0][2] if discussion_rows else "None")
         if feedback_sessions_map:
