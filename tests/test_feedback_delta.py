@@ -68,26 +68,26 @@ def test_mitra_nothing_stored_every_session_is_new_and_report_is_in_meta(monkeyp
     assert meta["rows_pushed"] == 2 and meta["sessions_skipped"] == 0
     assert (meta["sessions_new"], meta["sessions_updated"], meta["sessions_unchanged"]) == (2, 0, 0)
     assert meta["rows_read"] == 8
-    h.state.assert_awaited_once_with("mitra", ["1001", "1002"])
+    h.state.assert_awaited_once_with("mitra", ["1,001", "1,002"])
     h.refs.assert_not_called()  # Google Forms lookup is not used for Mitra
 
 
 def test_mitra_unchanged_session_is_not_published_and_is_not_an_error(monkeypatch):
     h = BgHarness(monkeypatch)
-    h.state.return_value = _stored("1001", SESS_A)  # same messages, COMPLETED both sides
+    h.state.return_value = _stored("1,001", SESS_A)  # same messages, COMPLETED both sides
     h.run(file_bytes=_csv(_session(SESS_A, "1001") + _session(SESS_B, "1002")))
     status, meta = h.final
     assert status == "success"
     assert meta["rows_pushed"] == 1 and meta["sessions_skipped"] == 0
     assert (meta["sessions_new"], meta["sessions_updated"], meta["sessions_unchanged"]) == (1, 0, 1)
-    assert [e["submissionId"] for e in _published(h)] == ["1002"]
+    assert [e["submissionId"] for e in _published(h)] == ["1,002"]
     h.dlq.assert_not_called()
     assert "schema_validation_errors" not in meta
 
 
 def test_mitra_reupload_of_the_same_file_publishes_nothing(monkeypatch):
     h = BgHarness(monkeypatch)
-    h.state.return_value = {**_stored("1001", SESS_A), **_stored("1002", SESS_B)}
+    h.state.return_value = {**_stored("1,001", SESS_A), **_stored("1,002", SESS_B)}
     h.run(file_bytes=_csv(_session(SESS_A, "1001") + _session(SESS_B, "1002")))
     status, meta = h.final
     assert status == "success"
@@ -100,7 +100,7 @@ def test_mitra_reupload_of_the_same_file_publishes_nothing(monkeypatch):
 def test_mitra_grown_session_publishes_the_full_event_not_a_trimmed_one(monkeypatch):
     h = BgHarness(monkeypatch)
     # stored: the first question + 2 answered rows (3 messages); the file now holds the whole session (5)
-    h.state.return_value = _stored("1001", SESS_A, count=3, max_seq=3, status="IN_PROGRESS")
+    h.state.return_value = _stored("1,001", SESS_A, count=3, max_seq=3, status="IN_PROGRESS")
     h.run(file_bytes=_csv(_session(SESS_A, "1001")))
     status, meta = h.final
     assert status == "success"
@@ -116,7 +116,7 @@ def test_mitra_grown_session_publishes_the_full_event_not_a_trimmed_one(monkeypa
 
 def test_mitra_status_flip_in_progress_to_completed_publishes(monkeypatch):
     h = BgHarness(monkeypatch)
-    h.state.return_value = _stored("1001", SESS_A, status="IN_PROGRESS")  # same messages, status moved on
+    h.state.return_value = _stored("1,001", SESS_A, status="IN_PROGRESS")  # same messages, status moved on
     h.run(file_bytes=_csv(_session(SESS_A, "1001", status="COMPLETED")))
     _, meta = h.final
     assert (meta["sessions_new"], meta["sessions_updated"], meta["sessions_unchanged"]) == (0, 1, 0)
@@ -126,14 +126,14 @@ def test_mitra_status_flip_in_progress_to_completed_publishes(monkeypatch):
 def test_mitra_same_status_and_stored_completed_with_older_in_progress_file_are_unchanged(monkeypatch):
     # stored IN_PROGRESS + file IN_PROGRESS: nothing new
     h = BgHarness(monkeypatch)
-    h.state.return_value = _stored("1001", SESS_A, status="IN_PROGRESS")
+    h.state.return_value = _stored("1,001", SESS_A, status="IN_PROGRESS")
     h.run(file_bytes=_csv(_session(SESS_A, "1001", status="IN_PROGRESS")))
     assert h.final[1]["sessions_unchanged"] == 1
     h.push.assert_not_called()
 
     # stored COMPLETED + an older file that still says IN_PROGRESS: never moves the status back
     h2 = BgHarness(monkeypatch)
-    h2.state.return_value = _stored("1001", SESS_A, status="COMPLETED")
+    h2.state.return_value = _stored("1,001", SESS_A, status="COMPLETED")
     h2.run(file_bytes=_csv(_session(SESS_A, "1001", status="IN_PROGRESS")))
     _, meta = h2.final
     assert (meta["sessions_updated"], meta["sessions_unchanged"]) == (0, 1)
@@ -142,7 +142,7 @@ def test_mitra_same_status_and_stored_completed_with_older_in_progress_file_are_
 
 def test_mitra_older_shorter_file_than_what_is_stored_is_unchanged(monkeypatch):
     h = BgHarness(monkeypatch)
-    h.state.return_value = _stored("1001", SESS_A, count=9, max_seq=9, status="COMPLETED")  # stored is ahead
+    h.state.return_value = _stored("1,001", SESS_A, count=9, max_seq=9, status="COMPLETED")  # stored is ahead
     h.run(file_bytes=_csv(_session(SESS_A, "1001")))
     _, meta = h.final
     assert (meta["sessions_new"], meta["sessions_updated"], meta["sessions_unchanged"]) == (0, 0, 1)
@@ -151,16 +151,16 @@ def test_mitra_older_shorter_file_than_what_is_stored_is_unchanged(monkeypatch):
 
 def test_mitra_stored_session_without_rows_is_republished(monkeypatch):
     h = BgHarness(monkeypatch)
-    h.state.return_value = _stored("1001", SESS_A, count=0, max_seq=0, status="IN_PROGRESS")
+    h.state.return_value = _stored("1,001", SESS_A, count=0, max_seq=0, status="IN_PROGRESS")
     h.run(file_bytes=_csv(_session(SESS_A, "1001")))
     assert h.final[1]["sessions_updated"] == 1
 
 
 def _classify(sequences, stored_count, stored_max, status="COMPLETED", stored_status="COMPLETED"):
     """_classify_mitra_events for one session whose event holds messages with these sequences."""
-    event = {"submissionId": "1001", "sessionId": SESS_A,
+    event = {"submissionId": "1,001", "sessionId": SESS_A,
              "data": {"messages": [{"sequence": n} for n in sequences], "completionStatus": status}}
-    state = _stored("1001", SESS_A, count=stored_count, max_seq=stored_max, status=stored_status)
+    state = _stored("1,001", SESS_A, count=stored_count, max_seq=stored_max, status=stored_status)
     to_publish, unchanged, conflicts = uploads_service_module._classify_mitra_events([event], state)
     assert conflicts == []
     return [kind for _, kind in to_publish], unchanged
@@ -184,19 +184,19 @@ def test_the_status_flip_alone_publishes_and_never_moves_a_completed_session_bac
 
 def test_mitra_session_id_conflict_is_a_session_error_dead_lettered_others_still_published(monkeypatch):
     h = BgHarness(monkeypatch)
-    h.state.return_value = _stored("1001", "f" * 32)  # 1001 is stored under another session token
+    h.state.return_value = _stored("1,001", "f" * 32)  # 1001 is stored under another session token
     h.run(file_bytes=_csv(_session(SESS_A, "1001") + _session(SESS_B, "1002")))
     status, meta = h.final
     assert status == "partial"   # CHANGED: an upload that skipped sessions ends 'partial'
     assert meta["rows_pushed"] == 1 and meta["sessions_skipped"] == 1
     assert (meta["sessions_new"], meta["sessions_updated"], meta["sessions_unchanged"]) == (1, 0, 0)
     (entry,) = meta["schema_validation_errors"]
-    assert entry["submissionId"] == "1001" and entry["sessionId"] == SESS_A
+    assert entry["submissionId"] == "1,001" and entry["sessionId"] == SESS_A
     assert "different session_id" in entry["problems"][0]
     assert "f" * 32 not in json.dumps(meta)  # the stored token is not echoed back
-    assert [e["submissionId"] for e in _published(h)] == ["1002"]
+    assert [e["submissionId"] for e in _published(h)] == ["1,002"]
     (messages,) = h.dlq.call_args.args
-    assert [headers["submissionId"] for _, headers in messages] == ["1001"]
+    assert [headers["submissionId"] for _, headers in messages] == ["1,001"]
 
 
 def test_mitra_state_lookup_failure_puts_upload_on_hold_nothing_published(monkeypatch):
@@ -216,7 +216,7 @@ def test_mitra_builder_skipped_sessions_are_not_looked_up_and_stay_in_the_report
     h.run(file_bytes=_csv(_session(SESS_A, "1001") + bad))
     status, meta = h.final
     assert status == "partial"   # CHANGED: an upload that skipped sessions ends 'partial'
-    h.state.assert_awaited_once_with("mitra", ["1001"])
+    h.state.assert_awaited_once_with("mitra", ["1,001"])
     assert meta["rows_pushed"] == 1 and meta["sessions_skipped"] == 1 and meta["sessions_new"] == 1
 
 
@@ -226,19 +226,19 @@ def test_mitra_schema_failed_new_session_is_skipped_not_counted_as_new(monkeypat
     monkeypatch.setattr(
         uploads_service_module, "validate_ingestion_schema",
         lambda event, rt, et, feedback_schema: (
-            ["bad event"] if event["submissionId"] == "1002" else real(event, rt, et, feedback_schema=feedback_schema)))
+            ["bad event"] if event["submissionId"] == "1,002" else real(event, rt, et, feedback_schema=feedback_schema)))
     h.run(file_bytes=_csv(_session(SESS_A, "1001") + _session(SESS_B, "1002")))
     _, meta = h.final
     assert meta["rows_pushed"] == 1 and meta["sessions_skipped"] == 1
     assert meta["sessions_new"] == 1
-    assert meta["schema_validation_errors"] == [{"submissionId": "1002", "sessionId": SESS_B, "problems": ["bad event"]}]
+    assert meta["schema_validation_errors"] == [{"submissionId": "1,002", "sessionId": SESS_B, "problems": ["bad event"]}]
 
 
 def test_mitra_all_sessions_unchanged_after_dlq_failure_still_success(monkeypatch):
     # an unchanged-only upload never touches Kafka at all
     h = BgHarness(monkeypatch)
     h.push.side_effect = RuntimeError("broker down")
-    h.state.return_value = _stored("1001", SESS_A)
+    h.state.return_value = _stored("1,001", SESS_A)
     h.run(file_bytes=_csv(_session(SESS_A, "1001")))
     assert h.final[0] == "success"
 
@@ -263,13 +263,13 @@ def test_new_shape_nothing_stored_is_new(monkeypatch):
     assert status == "success"
     assert (meta["sessions_new"], meta["sessions_updated"], meta["sessions_unchanged"]) == (2, 0, 0)
     assert meta["rows_read"] == 10  # 2 sessions x (opening row + 4 rows)
-    h.state.assert_awaited_once_with("mitra", ["1001", "1002"])
+    h.state.assert_awaited_once_with("mitra", ["1,001", "1,002"])
 
 
 def test_new_shape_reupload_of_an_unchanged_session_is_unchanged(monkeypatch):
     h = BgHarness(monkeypatch)
     # stored as the consumer wrote it from the first upload: opening row counted, max sequence 5
-    h.state.return_value = {**_stored("1001", SESS_A), **_stored("1002", SESS_B)}
+    h.state.return_value = {**_stored("1,001", SESS_A), **_stored("1,002", SESS_B)}
     h.run(file_bytes=_csv(_session_new_shape(SESS_A, "1001") + _session_new_shape(SESS_B, "1002")))
     status, meta = h.final
     assert status == "success"
@@ -281,17 +281,17 @@ def test_new_shape_reupload_of_an_unchanged_session_is_unchanged(monkeypatch):
 
 def test_new_shape_one_unchanged_one_new_session(monkeypatch):
     h = BgHarness(monkeypatch)
-    h.state.return_value = _stored("1001", SESS_A)
+    h.state.return_value = _stored("1,001", SESS_A)
     h.run(file_bytes=_csv(_session_new_shape(SESS_A, "1001") + _session_new_shape(SESS_B, "1002")))
     _, meta = h.final
     assert (meta["sessions_new"], meta["sessions_updated"], meta["sessions_unchanged"]) == (1, 0, 1)
-    assert [e["submissionId"] for e in _published(h)] == ["1002"]
+    assert [e["submissionId"] for e in _published(h)] == ["1,002"]
 
 
 def test_new_shape_session_that_gained_messages_is_updated_and_published_in_full(monkeypatch):
     h = BgHarness(monkeypatch)
     # stored while the chat was running: the opening row + 2 real messages (3 messages, max sequence 3)
-    h.state.return_value = _stored("1001", SESS_A, count=3, max_seq=3, status="IN_PROGRESS")
+    h.state.return_value = _stored("1,001", SESS_A, count=3, max_seq=3, status="IN_PROGRESS")
     h.run(file_bytes=_csv(_session_new_shape(SESS_A, "1001")))
     status, meta = h.final
     assert status == "success"
@@ -307,7 +307,7 @@ def test_new_shape_session_that_gained_messages_is_updated_and_published_in_full
 
 def test_new_shape_session_that_grew_after_it_was_complete_is_updated(monkeypatch):
     h = BgHarness(monkeypatch)
-    h.state.return_value = _stored("1001", SESS_A)  # 5 messages stored
+    h.state.return_value = _stored("1,001", SESS_A)  # 5 messages stored
     h.run(file_bytes=_csv(_session_new_shape(SESS_A, "1001", extra_rows=1)))  # the file has 7
     _, meta = h.final
     assert (meta["sessions_new"], meta["sessions_updated"], meta["sessions_unchanged"]) == (0, 1, 0)
@@ -317,13 +317,13 @@ def test_new_shape_session_that_grew_after_it_was_complete_is_updated(monkeypatc
 
 def test_new_shape_status_flip_publishes_and_stale_shorter_file_is_unchanged(monkeypatch):
     h = BgHarness(monkeypatch)
-    h.state.return_value = _stored("1001", SESS_A, status="IN_PROGRESS")
+    h.state.return_value = _stored("1,001", SESS_A, status="IN_PROGRESS")
     h.run(file_bytes=_csv(_session_new_shape(SESS_A, "1001", status="COMPLETED")))
     assert h.final[1]["sessions_updated"] == 1 and len(_published(h)) == 1
 
     # an older, shorter export of a session whose longer state is stored: nothing to add
     h2 = BgHarness(monkeypatch)
-    h2.state.return_value = _stored("1001", SESS_A, count=7, max_seq=7, status="COMPLETED")
+    h2.state.return_value = _stored("1,001", SESS_A, count=7, max_seq=7, status="COMPLETED")
     h2.run(file_bytes=_csv(_session_new_shape(SESS_A, "1001", status="IN_PROGRESS")))
     _, meta = h2.final
     assert (meta["sessions_new"], meta["sessions_updated"], meta["sessions_unchanged"]) == (0, 0, 1)
@@ -332,12 +332,12 @@ def test_new_shape_status_flip_publishes_and_stale_shorter_file_is_unchanged(mon
 
 def test_new_shape_session_id_conflict_is_a_session_error(monkeypatch):
     h = BgHarness(monkeypatch)
-    h.state.return_value = _stored("1001", "f" * 32)
+    h.state.return_value = _stored("1,001", "f" * 32)
     h.run(file_bytes=_csv(_session_new_shape(SESS_A, "1001") + _session_new_shape(SESS_B, "1002")))
     _, meta = h.final
     assert meta["rows_pushed"] == 1 and meta["sessions_skipped"] == 1
     (entry,) = meta["schema_validation_errors"]
-    assert entry["submissionId"] == "1001" and "different session_id" in entry["problems"][0]
+    assert entry["submissionId"] == "1,001" and "different session_id" in entry["problems"][0]
 
 
 def test_new_shape_session_of_only_the_opening_row_is_skipped_and_not_looked_up(monkeypatch):
@@ -346,7 +346,7 @@ def test_new_shape_session_of_only_the_opening_row_is_skipped_and_not_looked_up(
     h.run(file_bytes=_csv(_session_new_shape(SESS_A, "1001") + only_opening))
     status, meta = h.final
     assert status == "partial"   # CHANGED: an upload that skipped sessions ends 'partial'
-    h.state.assert_awaited_once_with("mitra", ["1001"])  # the opening-row-only session never reaches the lookup
+    h.state.assert_awaited_once_with("mitra", ["1,001"])  # the opening-row-only session never reaches the lookup
     assert meta["rows_pushed"] == 1 and meta["sessions_skipped"] == 1 and meta["sessions_new"] == 1
     (entry,) = meta["schema_validation_errors"]
     assert entry["problems"] == ["the session has only the opening row (no real message)"]
@@ -354,11 +354,11 @@ def test_new_shape_session_of_only_the_opening_row_is_skipped_and_not_looked_up(
 
 def test_old_and_new_shape_sessions_of_one_upload_are_classified_side_by_side(monkeypatch):
     h = BgHarness(monkeypatch)
-    h.state.return_value = {**_stored("1001", SESS_A), **_stored("1002", SESS_B, count=3, max_seq=3)}
+    h.state.return_value = {**_stored("1,001", SESS_A), **_stored("1,002", SESS_B, count=3, max_seq=3)}
     h.run(file_bytes=_csv(_session(SESS_A, "1001") + _session_new_shape(SESS_B, "1002")))
     _, meta = h.final
     assert (meta["sessions_new"], meta["sessions_updated"], meta["sessions_unchanged"]) == (0, 1, 1)
-    assert [e["submissionId"] for e in _published(h)] == ["1002"]
+    assert [e["submissionId"] for e in _published(h)] == ["1,002"]
 
 
 def test_classify_mitra_events_pure_function():

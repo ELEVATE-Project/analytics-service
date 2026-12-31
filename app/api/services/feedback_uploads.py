@@ -37,6 +37,7 @@ from app.services.feedback_adapter_config import (
     validate_adapter_config,
 )
 from app.services.feedback_config_validation import validate_feedback_config_keys
+from app.services.submission_ids import format_submission_id
 from app.services.feedback_versions import BOT_ID_RULE, is_valid_bot_id, parse_versions, stamp_version
 from app.services.feedback_constants import (
     ADAPTER_CONVERSATION_ROWS,
@@ -402,7 +403,9 @@ def build_feedback_events(
             return [""] * len(df)
         return df[actual].astype(str).tolist()
 
-    submission_ids = [v.strip() for v in column("submission_id")]
+    # Stored with thousands separators ('994,567'). Formatted before the rows are grouped, so a session whose rows mix
+    # '994567' and '994,567' is one session.
+    submission_ids = [format_submission_id(v.strip()) for v in column("submission_id")]
     session_ids = [v.strip() for v in column("session")]
     statuses = [v.strip() for v in column("session_status")]
     bot_ids = [v.strip() for v in column("bot_id")]

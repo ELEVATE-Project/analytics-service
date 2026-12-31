@@ -23,6 +23,7 @@ from app.database.feedback_operations import AmbiguousFeedbackConfigError
 from app.database.db import db
 from app.services.datetime_parsing import parse_datetime_text
 from app.services.ingestion_validation import validate_ingestion_schema
+from app.services.submission_ids import format_submission_id
 from app.services.feedback_adapter_config import (
     is_safe_code,
     resolve_column_map,
@@ -252,10 +253,8 @@ def row_to_json(
         except Exception:
             expected_cols = []
 
-    try:
-        submission_id = int(get_csv_value(row_dict, expected_cols, "id"))
-    except Exception:
-        submission_id = get_csv_value(row_dict, expected_cols, "id")
+    # Stored with thousands separators ('994,567'), whichever way the file writes it.
+    submission_id = format_submission_id(get_csv_value(row_dict, expected_cols, "id"))
 
     # No fallback generation — a missing Session ID is left null so the
     # pre-publish schema check (STORY_KAFKA_SCHEMA/DISCUSSION_KAFKA_SCHEMA

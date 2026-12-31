@@ -236,7 +236,7 @@ def test_valid_fixture_builds_one_event_per_session(config):
     df = read_fixture("feedback_valid_mitra.csv")
     events, skipped = build(df, config)
     assert skipped == []
-    assert [e["submissionId"] for e in events] == ["900001", "900002", "900003", "900004"]
+    assert [e["submissionId"] for e in events] == ["900,001", "900,002", "900,003", "900,004"]
     e = events[0]
     assert e["submissionType"] == "feedback" and e["eventType"] == "create"
     assert e["tenantCode"] == "mitra" and e["sessionId"] == "a" * 32
@@ -481,11 +481,11 @@ def test_bad_sessions_skipped_good_ones_still_build_with_all_problems(config):
     df = read_fixture("feedback_bad_sessions.csv")
     assert check_feedback_file(df, config, PARENT_TYPE) == []
     events, skipped = build(df, config)
-    assert [e["submissionId"] for e in events] == ["900201", "900203"]
+    assert [e["submissionId"] for e in events] == ["900,201", "900,203"]
     by_id = {s["submissionId"]: s for s in skipped}
-    assert set(by_id) == {"900202", "900204", "900205"}
+    assert set(by_id) == {"900,202", "900,204", "900,205"}
 
-    bad = by_id["900202"]
+    bad = by_id["900,202"]
     assert bad["sessionId"] == "2" * 32
     joined = " | ".join(bad["problems"])
     assert "duplicate sequence" in joined
@@ -493,12 +493,12 @@ def test_bad_sessions_skipped_good_ones_still_build_with_all_problems(config):
     assert "language differs" in joined
     assert len(bad["problems"]) >= 4                                  # all problems, not just the first
 
-    joined = " | ".join(by_id["900204"]["problems"])
+    joined = " | ".join(by_id["900,204"]["problems"])
     # CHANGED: a row with a missing or unparsable created_at no longer skips the session (messageAt is null and it is
     # counted as a warning), so only the empty message of the bot row is a problem here.
     assert "both empty" in joined and "created_at" not in joined
 
-    blank = by_id["900205"]
+    blank = by_id["900,205"]
     assert blank["sessionId"] is None and blank["problems"] == ["session is blank in 1 row(s)"]
 
 
@@ -847,9 +847,9 @@ def test_mixed_fixture_file(config):
     df = read_fixture("feedback_opening_mixed.csv")
     assert check_feedback_file(df, config, PARENT_TYPE) == []
     events, skipped = build(df, config)
-    assert [e["submissionId"] for e in events] == ["910031", "910032", "910033"]
+    assert [e["submissionId"] for e in events] == ["910,031", "910,032", "910,033"]
     assert [(s["submissionId"], s["problems"]) for s in skipped] == [
-        ("910034", ["the session has only the opening row (no real message)"])]
+        ("910,034", ["the session has only the opening row (no real message)"])]
     old, v1, v2 = events
     assert len(msgs(old)) == 5 and msgs(old)[0]["questionKey"] == "STATE_IDENTIFICATION"   # 4 CSV rows + synthesised
     assert len(msgs(v1)) == 5 and msgs(v1)[0]["messageAt"] is None
